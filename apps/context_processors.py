@@ -1,8 +1,9 @@
 from .models import Cart, Category
+from .services import CartService
 
 
 def navigation_categories(request):
-    cart_count = 0
+    cart_count = CartService.guest_count(request.session) if not request.user.is_authenticated else 0
     unread_notification_count = 0
     if request.user.is_authenticated:
         cart = Cart.objects.filter(user=request.user).first()
@@ -26,6 +27,7 @@ def navigation_categories(request):
             parent__isnull=True,
         ).order_by("name")[:8],
         "cart_count": cart_count,
+        "cart_merge_changes": request.session.pop("cart_merge_changes", []),
         "compare_count": len(compare_product_ids),
         "compare_product_ids": compare_product_ids,
         "wishlist_count": len(wishlist_product_ids),

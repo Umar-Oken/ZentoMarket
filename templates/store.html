@@ -6,7 +6,9 @@
     {% if store.description %}<p>{{ store.description }}</p>{% endif %}
     <div class="product-grid">
         {% for product in products %}
-            <article class="product-card"><div class="product-card-body">
+            <article class="product-card">
+            <a class="product-image-link" href="{% url 'apps:product-detail' product_id=product.pk %}">{% include "includes/product_image.html" %}</a>
+            <div class="product-card-body">
                 <h3><a href="{% url 'apps:product-detail' product_id=product.pk %}">{{ product.name }}</a></h3>
                 <p>{{ product.description|truncatewords:18 }}</p>
                 <strong>{{ product.price|floatformat:"0g" }} so‘m</strong>

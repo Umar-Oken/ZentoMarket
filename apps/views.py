@@ -16,16 +16,16 @@ from django.core.paginator import Paginator
 from django.core.exceptions import PermissionDenied
 from django.db.models.deletion import ProtectedError
 from django.db import IntegrityError, transaction
-from django.db.models import Avg, Count, F, IntegerField, Max, OuterRef, Prefetch, Q, Subquery, Sum, Value
+from django.db.models import Avg, Case, Count, F, IntegerField, Max, OuterRef, Prefetch, Q, Subquery, Sum, Value, When
 from django.db.models.functions import Coalesce
 from django.db.models.functions import TruncMonth
 from django.utils import timezone
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
-from django.urls import reverse_lazy
+from django.urls import reverse, reverse_lazy
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils.text import slugify
-from django.views.decorators.http import require_http_methods, require_POST
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
 from django.views.generic import FormView, TemplateView
 from django.views.generic.base import View
 
@@ -278,6 +278,8 @@ class CategoryView(TemplateView):
 
 class ProductDetailView(TemplateView):
     template_name = "product.html"
+    lookup_field = "slug"
+    lookup_kwarg = "slug"
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -303,7 +305,7 @@ class ProductDetailView(TemplateView):
                 average_rating=Coalesce(Avg("reviews__rating"), Value(0.0)),
                 review_count=Count("reviews", distinct=True),
             ),
-            slug=self.kwargs["slug"],
+            **{self.lookup_field: self.kwargs[self.lookup_kwarg]},
         )
         sales_count = (
             product.order_items.exclude(
@@ -572,31 +574,22 @@ class ProductListView(TemplateView):
         return context
 
 
-class ProductIdDetailView(TemplateView):
+class ProductIdDetailView(ProductDetailView):
     template_name = "product-universal.html"
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        product = get_object_or_404(
-            Product.objects.filter(
-                is_active=True,
-                seller__is_active=True,
-            )
-            .select_related("category", "store"),
-            pk=self.kwargs["product_id"],
-        )
-        context.update({"product": product, "page_title": f"{product.name} — Zento"})
-        return context
+    lookup_field = "pk"
+    lookup_kwarg = "product_id"
 
 
-class CartView(LoginRequiredMixin, TemplateView):
+class CartView(TemplateView):
     template_name = "cart.html"
     extra_context = {"page_title": "Savat — Zento"}
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        cart = CartService.get_cart(self.request.user)
-        items, count, total = CartService.summary(cart)
+        cart = CartService.get_cart(self.request.user) if self.request.user.is_authenticated else None
+        items, count, total = (
+            CartService.summary(cart) if cart else CartService.guest_summary(self.request.session)
+        )
         for item in items:
             item.current_price = item.variant.final_price if item.variant else item.product.price
             item.price_changed = item.current_price != item.price
@@ -610,20 +603,15 @@ class CartView(LoginRequiredMixin, TemplateView):
         return context
 
 
-def _cart_response(request, callback):
-    if not request.user.is_authenticated:
-        next_url = request.META.get("HTTP_REFERER") or reverse_lazy("apps:cart")
-        return JsonResponse({
-            "success": False,
-            "error": "Kirish talab qilinadi.",
-            "login_url": f"{reverse_lazy('apps:login')}?{urlencode({'next': next_url})}",
-        }, status=401)
+def _cart_response(request, account_action, guest_action, *args):
     try:
-        result = callback()
+        if request.user.is_authenticated:
+            result = account_action(request.user, *args)
+            _, count, total = CartService.summary(CartService.get_cart(request.user))
+        else:
+            result, (_, count, total) = CartService.mutate_guest_cart(request.session, guest_action, *args)
     except CartError as exc:
         return JsonResponse({"success": False, "error": str(exc)}, status=400)
-    cart = CartService.get_cart(request.user)
-    _, count, total = CartService.summary(cart)
     data = {"success": True, "cart_count": count, "cart_total": str(total)}
     if result is not None:
         data["item_id"] = result.pk
@@ -633,49 +621,55 @@ def _cart_response(request, callback):
 
 @require_http_methods(["POST"])
 def cart_add(request):
-    return _cart_response(request, lambda: CartService.add(
-        request.user,
+    return _cart_response(
+        request, CartService.add, CartService.guest_add,
         request.POST.get("product_id"),
         request.POST.get("variant_id") or None,
         request.POST.get("quantity", 1),
-    ))
+    )
 
 
 @require_http_methods(["POST"])
 def cart_update(request, item_id):
-    return _cart_response(request, lambda: CartService.set_quantity(
-        request.user, item_id, request.POST.get("quantity")
-    ))
+    return _cart_response(
+        request, CartService.set_quantity, CartService.guest_set_quantity,
+        item_id, request.POST.get("quantity"),
+    )
 
 
 @require_http_methods(["POST"])
 def cart_remove(request, item_id):
-    return _cart_response(request, lambda: (CartService.remove(request.user, item_id) or None))
+    return _cart_response(request, CartService.remove, CartService.guest_remove, item_id)
 
 
 @require_http_methods(["POST"])
 def cart_clear(request):
-    return _cart_response(request, lambda: (CartService.clear(request.user) or None))
+    return _cart_response(request, CartService.clear, CartService.guest_clear)
 
 
 class SearchView(TemplateView):
     template_name = "search.html"
+
+    @staticmethod
+    def matching_products(query):
+        products = card_products(in_stock=False)
+        if not query:
+            return products
+        return products.filter(
+            Q(name__icontains=query)
+            | Q(description__icontains=query)
+            | Q(sku__icontains=query)
+            | Q(brand__name__icontains=query)
+            | Q(category__name__icontains=query)
+            | Q(seller__store_name__icontains=query)
+        )
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         query = self.request.GET.get("q", "").strip()
         category_slug = self.request.GET.get("category", "").strip()
 
-        products = card_products(in_stock=False)
-        if query:
-            products = products.filter(
-                Q(name__icontains=query)
-                | Q(description__icontains=query)
-                | Q(sku__icontains=query)
-                | Q(brand__name__icontains=query)
-                | Q(category__name__icontains=query)
-                | Q(seller__store_name__icontains=query)
-            )
+        products = self.matching_products(query)
         if category_slug:
             category = Category.objects.filter(slug=category_slug, is_active=True).first()
             products = products.filter(
@@ -716,6 +710,32 @@ class SearchView(TemplateView):
         return context
 
 
+@require_GET
+def search_suggestions(request):
+    query = request.GET.get("q", "").strip()
+    if not query:
+        return JsonResponse({"suggestions": []})
+    matches = SearchView.matching_products(query).alias(
+        name_rank=Case(When(name__icontains=query, then=0), default=1),
+    ).order_by("name_rank", "name", "pk").select_related(None).only("name", "slug", "image")[:3]
+    return JsonResponse({
+        "suggestions": [
+            {
+                "name": product.name,
+                "url": reverse("apps:product", kwargs={"slug": product.slug}),
+                "image_url": product.image_url,
+            }
+            for product in matches
+        ],
+    })
+
+
+def merge_cart_before_login(request, user):
+    changes = CartService.merge_guest_cart(user, request.session)
+    request.session.pop(CartService.GUEST_CART_KEY, None)
+    return changes
+
+
 class LoginPageView(LoginView):
     template_name = "login.html"
     authentication_form = EmailAuthenticationForm
@@ -728,7 +748,11 @@ class LoginPageView(LoginView):
         return super().dispatch(request, *args, **kwargs)
 
     def form_valid(self, form):
-        response = super().form_valid(form)
+        with transaction.atomic():
+            changes = merge_cart_before_login(self.request, form.get_user())
+            response = super().form_valid(form)
+        if changes:
+            self.request.session["cart_merge_changes"] = changes
         if not form.cleaned_data.get("remember_me"):
             self.request.session.set_expiry(0)
         return response
@@ -762,8 +786,12 @@ class RegisterPageView(FormView):
         return super().dispatch(request, *args, **kwargs)
 
     def form_valid(self, form):
-        user = form.save()
-        login(self.request, user, backend="django.contrib.auth.backends.ModelBackend")
+        with transaction.atomic():
+            user = form.save()
+            changes = merge_cart_before_login(self.request, user)
+            login(self.request, user, backend="django.contrib.auth.backends.ModelBackend")
+        if changes:
+            self.request.session["cart_merge_changes"] = changes
         return super().form_valid(form)
 
     def get_context_data(self, **kwargs):

@@ -4,8 +4,11 @@
         <a class="logo" href="{% url 'apps:index' %}">zento<i>.</i></a>
         {% if not compact_layout %}
             <a class="catalog-btn" href="{% url 'apps:catalog' %}">☰ Katalog</a>
-            <form class="search" action="{% url 'apps:search' %}" method="get">
-                <input name="q" value="{{ request.GET.q }}" placeholder="Mahsulotlar va turkumlarni qidiring">
+            <form class="search" action="{% url 'apps:search' %}" method="get"
+                  data-search-suggestions="{% url 'apps:search-suggestions' %}">
+                <input name="q" value="{{ request.GET.q }}" placeholder="Mahsulotlar va turkumlarni qidiring"
+                       aria-label="Mahsulotlarni qidirish" aria-controls="search-suggestions" autocomplete="off">
+                <ul class="search-suggestions" id="search-suggestions" aria-label="Mahsulot takliflari" hidden></ul>
                 <button type="submit" aria-label="Qidirish">⌕</button>
             </form>
             <div class="head-actions">

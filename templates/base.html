@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>{{ page_title|default:"Zento Marketplace" }}</title>
     <link rel="icon" href="{% static 'apps/assets/img/favicon.svg' %}" type="image/svg+xml">
-    <link rel="stylesheet" href="{% static 'apps/assets/css/style.css' %}">
+    <link rel="stylesheet" href="{% static 'apps/assets/css/style.css' %}?v=product-images">
     {% block extra_head %}{% endblock %}
 </head>
 <body>
@@ -15,12 +15,19 @@
 {% endif %}
 {% include "includes/header.html" %}
 
+{% if not compact_layout %}<div hidden data-site-csrf>{% csrf_token %}</div>{% endif %}
+{% if cart_merge_changes %}
+    <div class="container form-error" role="status">
+        {% for change in cart_merge_changes %}<p>{{ change }}</p>{% endfor %}
+    </div>
+{% endif %}
+
 {% block content %}{% endblock %}
 
 {% if not compact_layout %}
     {% include "includes/footer.html" %}
 {% endif %}
-<script src="{% static 'apps/assets/js/app.js' %}"></script>
+<script src="{% static 'apps/assets/js/app.js' %}?v=product-images"></script>
 {% block extra_js %}{% endblock %}
 </body>
 </html>

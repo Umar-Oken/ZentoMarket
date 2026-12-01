@@ -251,6 +251,44 @@ class StorefrontTests(TestCase):
         self.assertNotContains(response, self.best_seller.name)
         self.assertEqual(response.context["result_count"], 1)
 
+    def test_search_suggestions_limit_and_rank_name_matches(self):
+        for index in range(4):
+            Product.objects.create(
+                seller=self.seller, category=self.electronics, name=f"Televizor {index}",
+                slug=f"televizor-{index}", sku=f"TEST-TV-{index}", price=900000, stock=2,
+            )
+        Product.objects.create(
+            seller=self.seller, category=self.electronics, name="Aksessuar",
+            sku="TEST-TV-ACCESSORY", description="Televizor uchun", price=10000, stock=3,
+        )
+        response = self.client.get(reverse("apps:search-suggestions"), {"q": "  TELEVIZOR  "})
+        self.assertEqual(response.json(), {"suggestions": [
+            {
+                "name": f"Televizor {index}",
+                "url": reverse("apps:product", args=[f"televizor-{index}"]),
+                "image_url": self.discount_product.image_url,
+            }
+            for index in range(3)
+        ]})
+
+    def test_search_suggestions_empty_queries_and_hidden_products(self):
+        Product.objects.create(
+            seller=self.seller, category=self.electronics, name="Galaxy maxfiy",
+            sku="TEST-HIDDEN-GALAXY", price=900000, stock=2, is_active=False,
+        )
+        self.discount_product.image = "products/galaxy.webp"
+        self.discount_product.save(update_fields=["image"])
+        url = reverse("apps:search-suggestions")
+        response = self.client.get(url, {"q": "galaxy"})
+        self.assertEqual(response.json(), {"suggestions": [{
+            "name": self.discount_product.name,
+            "url": reverse("apps:product", args=[self.discount_product.slug]),
+            "image_url": self.discount_product.image.url,
+        }]})
+        for query in ("", "   ", "mos-mahsulot-yoq", "maxfiy"):
+            with self.subTest(query=query):
+                self.assertEqual(self.client.get(url, {"q": query}).json(), {"suggestions": []})
+
     def test_search_can_filter_by_category_brand_and_discount(self):
         category_response = self.client.get(reverse("apps:search"), {"category": "audio"})
         brand_response = self.client.get(reverse("apps:search"), {"brand": "samsung"})

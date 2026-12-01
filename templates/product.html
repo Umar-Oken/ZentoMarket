@@ -11,7 +11,9 @@
             / {{ product.name }}
         </div>
 
-        <div class="detail" data-product-detail data-product-id="{{ product.pk }}">
+        <div class="detail-grid" data-product-detail data-product-id="{{ product.pk }}">
+            {% include "includes/product_image_detail.html" %}
+            <div class="detail">
                 {% if product.discount_percent %}<span class="tag">-{{ product.discount_percent }}%</span>{% endif %}
                 <h1>{{ product.name }}</h1>
                 <div>
@@ -31,24 +33,7 @@
                 <span class="installment" data-installment-price>{{ display_installment_price|floatformat:"0g" }} so‘mdan × 12 oy</span>
                 <p><b>Qoldiq:</b> <span data-product-stock>{% if display_stock %}{{ display_stock }} dona{% else %}sotuvda yo‘q{% endif %}</span></p>
 
-                {% if variants %}
-                    <p><b>Variantlar:</b></p>
-                    <div class="option-row">
-                        {% for variant in variants %}
-                            <button class="option{% if selected_variant.pk == variant.pk %} active{% endif %}" type="button"
-                                    data-product-variant
-                                    data-variant-id="{{ variant.pk }}"
-                                    data-price="{{ variant.final_price|floatformat:'2u' }}"
-                                    data-installment="{{ variant.installment_price|floatformat:'2u' }}"
-                                    data-stock="{{ variant.stock }}"
-                                    aria-pressed="{% if selected_variant.pk == variant.pk %}true{% else %}false{% endif %}"
-                                    {% if not variant.stock %}disabled{% endif %}>
-                                {{ variant.name }}{% if variant.extra_price %} (+{{ variant.extra_price|floatformat:"0g" }} so‘m){% endif %}
-                            </button>
-                        {% endfor %}
-                    </div>
-                {% endif %}
-                <input type="hidden" data-selected-variant value="{% if selected_variant %}{{ selected_variant.pk }}{% endif %}">
+                {% include "includes/product_variants.html" %}
 
                 <div class="seller-box">
                     <div class="seller-row">
@@ -73,6 +58,7 @@
                     <a class="btn{% if not display_stock %} is-disabled{% endif %}" href="{% url 'apps:checkout' %}"
                        data-purchase-action aria-disabled="{% if display_stock %}false{% else %}true{% endif %}">Hozir xarid qilish</a>
                 </div>
+            </div>
         </div>
 
         <nav class="tabs">

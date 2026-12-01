@@ -20,7 +20,7 @@
     </section>
     <section class="form-section" style="margin:20px 0">
         <h2>Faqat do‘koningiz mahsulotlari</h2>
-        <ul>{% for item in shop_order.shop_items %}<li>{{ item.product_name }} × {{ item.quantity }} — {{ item.subtotal }} so‘m</li>{% endfor %}</ul>
+        <ul>{% for item in shop_order.shop_items %}<li class="product-image-row">{% include "includes/product_image.html" with product=item.product image_alt=item.product_name size="thumb" %}<span>{{ item.product_name }} × {{ item.quantity }} — {{ item.subtotal }} so‘m</span></li>{% endfor %}</ul>
         {% for transition in shop_order.available_transitions %}
             <form method="post" action="{% url 'apps:seller-order-status' shop_order.order.order_number %}" style="display:inline-block;margin:0 8px 8px 0">
                 {% csrf_token %}<input type="hidden" name="status" value="{{ transition.value }}">

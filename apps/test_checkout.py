@@ -1,9 +1,12 @@
 from decimal import Decimal
+from unittest.mock import patch
 
-from django.test import TestCase
+from django.conf import settings
+from django.db import IntegrityError
+from django.test import Client, TestCase
 from django.urls import reverse
 
-from .models import Address, CartItem, Category, DeliveryPoint, Order, Payment, Product, Seller, SellerOrder, User
+from .models import Address, CartItem, Category, DeliveryPoint, Order, Payment, Product, ProductVariant, Seller, SellerOrder, User
 from .services import CartService
 
 
@@ -43,6 +46,103 @@ class CheckoutFlowTests(TestCase):
     def add_to_cart(self, quantity=1):
         CartService.add(self.user, self.product.pk, quantity=quantity)
         self.client.force_login(self.user)
+
+    def test_guest_checkout_requires_login_for_get_and_post(self):
+        self.client.post(reverse("apps:cart-add"), {"product_id": self.product.pk})
+        checkout = reverse("apps:checkout")
+        login_url = f"{reverse('apps:login')}?next={checkout}"
+        cart = self.client.get(reverse("apps:cart"))
+        self.assertContains(cart, f'href="{checkout}"')
+        self.assertRedirects(self.client.get(checkout), login_url)
+        self.assertRedirects(self.client.post(checkout, {
+            "delivery_type": "pickup", "delivery_point": self.point.pk, "payment_type": "card",
+        }), login_url)
+        self.assertFalse(Order.objects.exists())
+
+    def test_login_merges_variants_once_and_reports_stock_changes(self):
+        black = ProductVariant.objects.create(
+            product=self.product, name="Qora", sku="CHECKOUT-BLACK", stock=4,
+        )
+        white = ProductVariant.objects.create(
+            product=self.product, name="Oq", sku="CHECKOUT-WHITE", stock=3,
+        )
+        unavailable = Product.objects.create(
+            seller=self.product.seller, category=self.product.category, name="Eski mahsulot",
+            sku="CHECKOUT-OLD", stock=1, price=10,
+        )
+        CartService.add(self.user, self.product.pk, black.pk, 2)
+        add = reverse("apps:cart-add")
+        for product, variant_id, quantity in ((self.product, black.pk, 2), (self.product, white.pk, 1),
+                                              (unavailable, "", 1)):
+            self.assertEqual(self.client.post(add, {
+                "product_id": product.pk, "variant_id": variant_id, "quantity": quantity,
+            }).status_code, 200)
+        ProductVariant.objects.filter(pk=black.pk).update(stock=3, extra_price=150)
+        Product.objects.filter(pk=self.product.pk).update(stock=4)
+        Product.objects.filter(pk=unavailable.pk).update(is_active=False)
+
+        login_url = reverse("apps:login")
+        checkout = reverse("apps:checkout")
+        credentials = {"username": self.user.email, "password": "StrongPass2026!", "next": checkout}
+        response = self.client.post(login_url, {**credentials, "password": "incorrect"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.client.get(reverse("apps:cart")).context["cart_count"], 4)
+        old_session = self.client.cookies[settings.SESSION_COOKIE_NAME].value
+
+        response = self.client.post(login_url, credentials)
+        self.assertRedirects(response, checkout, fetch_redirect_response=False)
+        page = self.client.get(checkout)
+        self.assertContains(page, "Qora: 2 donadan 1 donaga kamaytirildi.")
+        self.assertContains(page, "Eski mahsulot:")
+        cart_items = CartItem.objects.filter(cart__user=self.user)
+        self.assertEqual(dict(cart_items.values_list("variant_id", "quantity")), {black.pk: 3, white.pk: 1})
+        self.assertEqual(cart_items.get(variant=black).price, Decimal("100150"))
+        self.assertFalse(Order.objects.exists())
+
+        replay = Client()
+        replay.cookies[settings.SESSION_COOKIE_NAME] = old_session
+        self.assertRedirects(replay.post(login_url, credentials), checkout)
+        self.assertEqual(dict(cart_items.values_list("variant_id", "quantity")), {black.pk: 3, white.pk: 1})
+
+    def test_checkout_signup_merges_guest_cart(self):
+        self.client.post(reverse("apps:cart-add"), {"product_id": self.product.pk, "quantity": 2})
+        checkout = reverse("apps:checkout")
+        login_url = f"{reverse('apps:login')}?next={checkout}"
+        signup_url = reverse("apps:signup")
+        self.assertContains(self.client.get(login_url), f'{signup_url}?next={checkout}')
+        response = self.client.post(f"{signup_url}?next={checkout}", {
+            "first_name": "Ali", "last_name": "Valiyev", "phone": "+998901234568",
+            "email": "new-checkout@example.com",
+            "password1": "StrongPass2026!", "password2": "StrongPass2026!", "next": checkout,
+        })
+        self.assertRedirects(response, checkout)
+        self.assertEqual(CartItem.objects.get(cart__user__email="new-checkout@example.com").quantity, 2)
+        self.assertNotIn(CartService.GUEST_CART_KEY, self.client.session)
+        self.assertFalse(Order.objects.exists())
+
+    def test_failed_merge_preserves_guest_cart_and_rolls_back_account_changes(self):
+        variant = ProductVariant.objects.create(
+            product=self.product, name="Qora", sku="CHECKOUT-ROLLBACK-VARIANT", stock=5,
+        )
+        add = reverse("apps:cart-add")
+        self.client.post(add, {"product_id": self.product.pk})
+        self.client.post(add, {"product_id": self.product.pk, "variant_id": variant.pk})
+        save = CartItem.save
+
+        def fail_second_save(item, *args, **kwargs):
+            if item.variant_id:
+                raise IntegrityError("simulated merge failure")
+            return save(item, *args, **kwargs)
+
+        login_url = reverse("apps:login")
+        checkout = reverse("apps:checkout")
+        credentials = {"username": self.user.email, "password": "StrongPass2026!", "next": checkout}
+        with patch.object(CartItem, "save", fail_second_save), self.assertRaises(IntegrityError):
+            self.client.post(login_url, credentials)
+        self.assertFalse(CartItem.objects.exists())
+        self.assertEqual(self.client.get(reverse("apps:cart")).context["cart_count"], 2)
+        self.assertRedirects(self.client.post(login_url, credentials), checkout)
+        self.assertEqual(CartItem.objects.filter(cart__user=self.user).count(), 2)
 
     def test_empty_cart_cannot_open_checkout(self):
         self.client.force_login(self.user)

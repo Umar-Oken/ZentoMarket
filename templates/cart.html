@@ -15,19 +15,22 @@
                                 <article class="cart-item" data-cart-item data-item-id="{{ item.pk }}"
                                          data-update-url="{% url 'apps:cart-update' item_id=item.pk %}"
                                          data-remove-url="{% url 'apps:cart-remove' item_id=item.pk %}">
-                                    <div class="cart-item-info">
-                                        <a href="{% url 'apps:product' slug=item.product.slug %}"><b>{{ item.product.name }}</b></a>
-                                        {% if item.variant %}<p>Variant: {{ item.variant.name }}</p>{% endif %}
-                                        <div class="qty" data-qty>
-                                            <button type="button" data-step="down" aria-label="Kamaytirish">−</button>
-                                            <span data-quantity>{{ item.quantity }}</span>
-                                            <button type="button" data-step="up" aria-label="Oshirish">+</button>
+                                    <div class="product-image-row">
+                                        {% include "includes/product_image.html" with product=item.product size="thumb" %}
+                                        <div class="cart-item-info">
+                                            <a href="{% url 'apps:product' slug=item.product.slug %}"><b>{{ item.product.name }}</b></a>
+                                            {% if item.variant %}<p>Variant: {{ item.variant.name }}</p>{% endif %}
+                                            <div class="qty" data-qty>
+                                                <button type="button" data-step="down" aria-label="Kamaytirish">−</button>
+                                                <span data-quantity>{{ item.quantity }}</span>
+                                                <button type="button" data-step="up" aria-label="Oshirish">+</button>
+                                            </div>
+                                            {% if item.price_changed %}
+                                                <p style="color:#c62828" data-price-warning>
+                                                    Joriy narx: {{ item.current_price|floatformat:"0g" }} so‘m
+                                                </p>
+                                            {% endif %}
                                         </div>
-                                        {% if item.price_changed %}
-                                            <p style="color:#c62828" data-price-warning>
-                                                Joriy narx: {{ item.current_price|floatformat:"0g" }} so‘m
-                                            </p>
-                                        {% endif %}
                                     </div>
                                     <div class="cart-item-price">
                                         <strong data-unit-price="{{ item.price }}">{{ item.price|floatformat:"0g" }} so‘m</strong>

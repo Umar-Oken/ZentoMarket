@@ -72,8 +72,7 @@ Thumbs.db
 *.tmp
 *.swp
 *.swo
-apps/management/commands/download_category_images.py
 
 !/media/categories/
 /media/categories/*
-!/media/categories/.gitkeepapps/management/commands/download_category_images.py
+!/media/categories/.gitkeep

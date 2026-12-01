@@ -66,10 +66,13 @@
             <h2>Mahsulotlar</h2>
             {% for item in order_items %}
                 <div class="cart-item" style="grid-template-columns:1fr auto">
-                    <div>
-                        <b>{{ item.product_name }}</b>
-                        {% if item.variant %}<br><small>{{ item.variant.name }}</small>{% endif %}
-                        <br><small>{{ item.quantity }} dona · {{ item.seller.store_name }}</small>
+                    <div class="product-image-row">
+                        {% include "includes/product_image.html" with product=item.product image_alt=item.product_name size="thumb" %}
+                        <div>
+                            <b>{{ item.product_name }}</b>
+                            {% if item.variant %}<br><small>{{ item.variant.name }}</small>{% endif %}
+                            <br><small>{{ item.quantity }} dona · {{ item.seller.store_name }}</small>
+                        </div>
                     </div>
                     <b>{{ item.price|floatformat:"0g" }} so‘m</b>
                 </div>

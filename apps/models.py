@@ -5,6 +5,7 @@ from django.contrib.auth.models import AbstractUser
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models.fields import EmailField
+from django.templatetags.static import static
 from django.utils import timezone
 from django.utils.text import slugify
 from apps.managers import UserManager
@@ -224,6 +225,8 @@ class Product(TimeStampedModel):
     )
     sku = models.CharField(max_length=100, unique=True)
     description = models.TextField(blank=True)
+    image = models.ImageField(upload_to="products/", max_length=200, blank=True)
+    image_credit = models.JSONField(default=dict, blank=True, editable=False)
     price = models.DecimalField(max_digits=12, decimal_places=2)
     old_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     stock = models.PositiveIntegerField(default=0)
@@ -236,6 +239,12 @@ class Product(TimeStampedModel):
         if not self.slug:
             self.slug = slugify(self.name)
         super().save(*args, **kwargs)
+
+    @property
+    def image_url(self):
+        if self.image:
+            return self.image.url
+        return static("apps/assets/img/product-placeholder.svg")
 
     @property
     def discount_percent(self):

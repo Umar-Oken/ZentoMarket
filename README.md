@@ -35,6 +35,18 @@ Lokal sozlamalar uchun `.env.example` faylini `.env` ga nusxalang. `.env` maxfiy
 qiymatlar saqlashi mumkin: uni Git’ga qo‘shmang. `.env.example` esa qiymatsiz
 namuna bo‘lib, repoda saqlanishi mumkin.
 
+## Mahsulot rasmlari
+
+`python manage.py import_product_images` tasdiqlangan SKU mosliklarini
+[manbalar ro‘yxatidan](apps/catalog/product_image_sources.json) o‘qiydi.
+Rasmlar `MEDIA_ROOT/products/` ichida saqlanadi. Qayta import avvaldan
+bog‘langan, ochiladigan rasmni saqlab qoladi va rasm kerak bo‘lgan SKU’larni chiqaradi.
+Mahsulot sahifasida foto muallifi, manbasi va litsenziyasi ko‘rsatiladi.
+
+[Katalog ro‘yxati](apps/catalog/product_inventory.json) va
+[rasm kerak bo‘lgan SKU’lar](apps/catalog/missing_product_images.txt) lokal katalog
+tekshiruvi natijasini saqlaydi.
+
 | O‘zgaruvchi | Vazifasi |
 |---|---|
 | `DJANGO_ENV` | `development` yoki `production` muhitini tanlaydi. |

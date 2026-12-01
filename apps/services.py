@@ -1,6 +1,10 @@
+import secrets
+from decimal import Decimal
+from types import SimpleNamespace
+
+from django.contrib.sessions.models import Session
 from django.db import IntegrityError, transaction
 from django.utils import timezone
-import secrets
 
 from .models import (
     Address,
@@ -50,6 +54,8 @@ def delete_store_preserving_history(store):
 
 
 class CartService:
+    GUEST_CART_KEY = "guest_cart"
+
     @staticmethod
     def get_cart(user):
         cart, _ = Cart.objects.get_or_create(user=user)
@@ -60,6 +66,7 @@ class CartService:
         if (
             not product.is_active
             or not product.seller.shop_is_active
+            or (product.store_id and not product.store.is_active)
             or (variant and (not variant.is_active or variant.product_id != product.pk))
         ):
             raise CartError("Mahsulot yoki variant mavjud emas.")
@@ -77,26 +84,46 @@ class CartService:
             items = items.exclude(pk=exclude_item_id)
         return sum(items.values_list("quantity", flat=True))
 
-    @classmethod
-    @transaction.atomic
-    def add(cls, user, product_id, variant_id=None, quantity=1):
+    @staticmethod
+    def _quantity(quantity):
         try:
             quantity = int(quantity)
         except (TypeError, ValueError):
             raise CartError("Miqdor butun son bo‘lishi kerak.")
         if quantity < 1:
             raise CartError("Miqdor kamida 1 bo‘lishi kerak.")
+        return quantity
 
-        cart = cls.get_cart(user)
+    @staticmethod
+    def _product_and_variant(product_id, variant_id, *, lock=False):
+        products = Product.objects.all()
+        variants = ProductVariant.objects.all()
+        if lock:
+            products = products.select_for_update()
+            variants = variants.select_for_update()
         try:
-            product = Product.objects.select_for_update().get(pk=product_id)
+            product = products.get(pk=product_id)
         except (Product.DoesNotExist, TypeError, ValueError):
             raise CartError("Mahsulot topilmadi.")
         variant = None
         if variant_id:
-            variant = ProductVariant.objects.select_for_update().filter(pk=variant_id).first()
-            if not variant:
+            try:
+                variant = variants.get(pk=variant_id, product=product)
+            except (ProductVariant.DoesNotExist, TypeError, ValueError):
                 raise CartError("Variant topilmadi.")
+            variant.product = product
+        return product, variant
+
+    @classmethod
+    def _locked_cart(cls, user):
+        return Cart.objects.select_for_update().get(pk=cls.get_cart(user).pk)
+
+    @classmethod
+    @transaction.atomic
+    def add(cls, user, product_id, variant_id=None, quantity=1):
+        quantity = cls._quantity(quantity)
+        cart = cls._locked_cart(user)
+        product, variant = cls._product_and_variant(product_id, variant_id, lock=True)
         limit = cls._available_stock(product, variant)
         item = (
             CartItem.objects.select_for_update()
@@ -123,14 +150,8 @@ class CartService:
     @classmethod
     @transaction.atomic
     def set_quantity(cls, user, item_id, quantity):
-        try:
-            quantity = int(quantity)
-        except (TypeError, ValueError):
-            raise CartError("Miqdor butun son bo‘lishi kerak.")
-        if quantity < 1:
-            raise CartError("Miqdor kamida 1 bo‘lishi kerak.")
-
-        cart = cls.get_cart(user)
+        quantity = cls._quantity(quantity)
+        cart = cls._locked_cart(user)
         try:
             item = (
                 CartItem.objects.select_for_update()
@@ -138,11 +159,7 @@ class CartService:
             )
         except (CartItem.DoesNotExist, TypeError, ValueError):
             raise CartError("Savat qatori topilmadi.")
-        item.product = Product.objects.select_for_update().get(pk=item.product_id)
-        item.variant = (
-            ProductVariant.objects.select_for_update().filter(pk=item.variant_id).first()
-            if item.variant_id else None
-        )
+        item.product, item.variant = cls._product_and_variant(item.product_id, item.variant_id, lock=True)
         limit = cls._available_stock(item.product, item.variant)
         if quantity > limit or cls._product_quantity(cart, item.product_id, item.pk) + quantity > item.product.stock:
             raise CartError(f"Qoldiqdan oshib bo‘lmaydi. Maksimal miqdor: {limit} dona.")
@@ -151,22 +168,212 @@ class CartService:
         return item
 
     @classmethod
+    @transaction.atomic
     def remove(cls, user, item_id):
-        cart = cls.get_cart(user)
+        cart = cls._locked_cart(user)
         deleted, _ = cart.items.filter(pk=item_id).delete()
         if not deleted:
             raise CartError("Savat qatori topilmadi.")
 
     @classmethod
+    @transaction.atomic
     def clear(cls, user):
-        cls.get_cart(user).items.all().delete()
+        cls._locked_cart(user).items.all().delete()
 
     @staticmethod
     def summary(cart):
-        items = list(cart.items.select_related("product", "variant"))
+        items = list(cart.items.select_related("product__seller", "variant").order_by("product__seller_id", "pk"))
+        return CartService._totals(items)
+
+    @staticmethod
+    def _totals(items):
         return items, sum(item.quantity for item in items), sum(
             item.price * item.quantity for item in items
         )
+
+    @classmethod
+    def guest_count(cls, session):
+        return sum(line["quantity"] for line in session.get(cls.GUEST_CART_KEY, {}).values())
+
+    @classmethod
+    def guest_summary(cls, session):
+        lines = session.get(cls.GUEST_CART_KEY, {})
+        products = Product.objects.select_related("seller").in_bulk(
+            {line["product_id"] for line in lines.values()}
+        )
+        variants = ProductVariant.objects.select_related("product").in_bulk(
+            {line["variant_id"] for line in lines.values() if line["variant_id"]}
+        )
+        items = []
+        for item_id, line in lines.items():
+            product = products.get(line["product_id"])
+            variant = variants.get(line["variant_id"])
+            price = Decimal(line["price"])
+            items.append(SimpleNamespace(
+                pk=int(item_id),
+                product=product or SimpleNamespace(
+                    name=line["name"], slug=line["slug"], price=price,
+                    seller=SimpleNamespace(store_name=line["seller"]),
+                ),
+                variant=variant or (
+                    SimpleNamespace(name=line["variant_name"], final_price=price)
+                    if line["variant_id"] else None
+                ),
+                quantity=line["quantity"],
+                price=price,
+            ))
+        items.sort(key=lambda item: item.product.seller.store_name)
+        return cls._totals(items)
+
+    @classmethod
+    def guest_add(cls, session, product_id, variant_id, quantity):
+        quantity = cls._quantity(quantity)
+        product, variant = cls._product_and_variant(product_id, variant_id)
+        variant_id = variant.pk if variant else None
+        lines = session.get(cls.GUEST_CART_KEY, {})
+        for item_id, line in lines.items():
+            if (line["product_id"], line["variant_id"]) == (product.pk, variant_id):
+                return cls._save_guest_line(session, item_id, product, variant, line["quantity"] + quantity)
+        item_id = str(secrets.randbits(52) + 1)
+        while item_id in lines:
+            item_id = str(secrets.randbits(52) + 1)
+        return cls._save_guest_line(session, item_id, product, variant, quantity)
+
+    @classmethod
+    def _save_guest_line(cls, session, item_id, product, variant, quantity):
+        lines = session.get(cls.GUEST_CART_KEY, {}).copy()
+        other_quantity = sum(
+            line["quantity"] for key, line in lines.items()
+            if key != item_id and line["product_id"] == product.pk
+        )
+        limit = min(cls._available_stock(product, variant), product.stock - other_quantity)
+        if quantity > limit:
+            raise CartError(f"Qoldiqdan oshib bo‘lmaydi. Maksimal miqdor: {max(0, limit)} dona.")
+        lines[item_id] = {
+            "product_id": product.pk,
+            "variant_id": variant.pk if variant else None,
+            "quantity": quantity,
+            "price": str(variant.final_price if variant else product.price),
+            "name": product.name,
+            "slug": product.slug,
+            "seller": product.seller.store_name,
+            "variant_name": variant.name if variant else "",
+        }
+        session[cls.GUEST_CART_KEY] = lines
+        return SimpleNamespace(pk=int(item_id), quantity=quantity)
+
+    @classmethod
+    def guest_set_quantity(cls, session, item_id, quantity):
+        quantity = cls._quantity(quantity)
+        line = session.get(cls.GUEST_CART_KEY, {}).get(str(item_id))
+        if line is None:
+            raise CartError("Savat qatori topilmadi.")
+        product, variant = cls._product_and_variant(line["product_id"], line["variant_id"])
+        return cls._save_guest_line(session, str(item_id), product, variant, quantity)
+
+    @classmethod
+    def guest_remove(cls, session, item_id):
+        lines = session.get(cls.GUEST_CART_KEY, {}).copy()
+        if lines.pop(str(item_id), None) is None:
+            raise CartError("Savat qatori topilmadi.")
+        session[cls.GUEST_CART_KEY] = lines
+
+    @classmethod
+    def guest_clear(cls, session):
+        session.pop(cls.GUEST_CART_KEY, None)
+
+    @staticmethod
+    def _locked_session(session_key):
+        return Session.objects.select_for_update().filter(
+            session_key=session_key, expire_date__gt=timezone.now(),
+        ).first()
+
+    @classmethod
+    @transaction.atomic
+    def mutate_guest_cart(cls, session, action, *args):
+        if not session.session_key:
+            result = action(session, *args)
+            return result, cls.guest_summary(session)
+
+        stored_session = cls._locked_session(session.session_key)
+        if not stored_session:
+            raise CartError("Savat sessiyasi tugagan. Sahifani yangilang.")
+        # Save under the same session lock that login takes before merging and rotating the key.
+        data = stored_session.get_decoded()
+        result = action(data, *args)
+        stored_session.session_data = session.encode(data)
+        stored_session.save(update_fields=["session_data"])
+        return result, cls.guest_summary(data)
+
+    @classmethod
+    def merge_guest_cart(cls, user, session):
+        """Run inside the transaction that signs in and rotates the database session."""
+        if not session.session_key:
+            return []
+        stored_session = cls._locked_session(session.session_key)
+        lines = stored_session.get_decoded().get(cls.GUEST_CART_KEY, {}) if stored_session else {}
+        if not lines:
+            return []
+
+        cart = cls._locked_cart(user)
+        changes = []
+        product_ids = sorted({line["product_id"] for line in lines.values()})
+        products = Product.objects.select_for_update().order_by("pk").in_bulk(product_ids)
+        existing = list(cart.items.select_for_update().filter(product_id__in=product_ids).order_by("pk"))
+        variant_ids = {item.variant_id for item in existing if item.variant_id}
+        variant_ids.update(line["variant_id"] for line in lines.values() if line["variant_id"])
+        variants = ProductVariant.objects.select_for_update().order_by("pk").in_bulk(variant_ids)
+        product_quantities = {}
+        items_by_variant = {}
+
+        # Preserve account quantities first when several variants share limited product stock.
+        entries = [
+            (item.product_id, item.variant_id, item.quantity,
+             " — ".join(filter(None, (
+                 products[item.product_id].name,
+                 variants[item.variant_id].name if item.variant_id in variants else "",
+             ))), item)
+            for item in existing
+        ]
+        entries.extend(
+            (line["product_id"], line["variant_id"], line["quantity"],
+             " — ".join(filter(None, (line["name"], line["variant_name"]))), None)
+            for line in lines.values()
+        )
+        for product_id, variant_id, requested, name, existing_item in entries:
+            product = products.get(product_id)
+            variant = variants.get(variant_id)
+            key = (product_id, variant_id)
+            item = items_by_variant.get(key)
+            previous = item.quantity if item else 0
+            reserved = product_quantities.get(product_id, 0)
+            quantity = 0
+            reason = "Mahsulot yoki variant endi mavjud emas."
+            if product and (not variant_id or variant):
+                try:
+                    limit = cls._available_stock(product, variant)
+                except CartError as exc:
+                    reason = str(exc)
+                else:
+                    quantity = max(0, min(requested, limit - previous, product.stock - reserved))
+                    reason = "Mavjud qoldiq savatdagi miqdorni oshirishga yetmaydi."
+            if quantity < requested:
+                changes.append(
+                    f"{name}: {requested} donadan {quantity} donaga kamaytirildi."
+                    if quantity else f"{name}: {requested} dona olib tashlandi. {reason}"
+                )
+            if quantity:
+                if variant:
+                    variant.product = product
+                target = item or existing_item or CartItem(cart=cart, product=product, variant=variant)
+                target.quantity = previous + quantity
+                target.price = variant.final_price if variant else product.price
+                target.save()
+                items_by_variant[key] = target
+                product_quantities[product_id] = reserved + quantity
+            if existing_item and existing_item != items_by_variant.get(key):
+                existing_item.delete()
+        return changes
 
 
 class CheckoutService:
@@ -198,11 +405,12 @@ class CheckoutService:
             for product in Product.objects.select_for_update()
             .select_related("seller")
             .filter(pk__in=product_ids)
+            .order_by("pk")
         }
         variant_ids = sorted({item.variant_id for item in cart_items if item.variant_id})
         variants = {
             variant.pk: variant
-            for variant in ProductVariant.objects.select_for_update().filter(pk__in=variant_ids)
+            for variant in ProductVariant.objects.select_for_update().filter(pk__in=variant_ids).order_by("pk")
         }
 
         quantities_by_product = {}

@@ -11,6 +11,7 @@
                         <th>Xususiyat</th>
                         {% for product in products %}
                             <th data-compare-cell="{{ product.pk }}">
+                                {% include "includes/product_image.html" with size="compare" %}
                                 <a href="{% url 'apps:product' slug=product.slug %}">{{ product.name }}</a>
                                 <br><b>{{ product.price|floatformat:"0g" }} so'm</b><br>
                                 <button class="btn" data-cart data-product-id="{{ product.pk }}">Savatga</button>

@@ -681,12 +681,13 @@ button, input, select, textarea {
 }
 
 .search {
+    position: relative;
     height: 46px;
     display: flex;
     flex: 1;
+    min-width: 0;
     border: 2px solid var(--primary);
-    border-radius: 12px;
-    overflow: hidden
+    border-radius: 12px
 }
 
 .search input {
@@ -694,7 +695,8 @@ button, input, select, textarea {
     outline: 0;
     padding: 0 16px;
     flex: 1;
-    min-width: 0
+    min-width: 0;
+    border-radius: 10px 0 0 10px
 }
 
 .search button {
@@ -703,7 +705,35 @@ button, input, select, textarea {
     background: var(--primary);
     color: #fff;
     font-size: 18px;
-    cursor: pointer
+    cursor: pointer;
+    border-radius: 0 10px 10px 0
+}
+
+.search-suggestions {
+    position: absolute;
+    z-index: 1;
+    top: calc(100% + 4px);
+    inset-inline: 0;
+    margin: 0;
+    padding: 4px;
+    list-style: none;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: 0 8px 24px rgba(23, 23, 23, .12);
+    overflow-wrap: anywhere
+}
+
+.search-suggestions a,
+.search-suggestions span {
+    display: block;
+    padding: 8px 12px;
+    border-radius: 8px
+}
+
+.search-suggestions a:hover,
+.search-suggestions a:focus-visible {
+    background: #eee9ff
 }
 
 .head-actions {
@@ -2125,4 +2155,73 @@ button, input, select, textarea {
         height: 340px;
         border-radius: 16px
     }
+}
+
+.product-image {
+    display: block;
+    object-fit: contain;
+    object-position: center;
+    background: var(--soft, #f6f5fa);
+    border-radius: 12px;
+    padding: 8px;
+}
+
+.product-image-link {
+    display: block;
+}
+
+.product-image--card {
+    width: 100%;
+    aspect-ratio: 1 / 1;
+}
+
+.product-image-detail {
+    margin: 0;
+    min-width: 0;
+}
+
+.product-image--detail {
+    width: 100%;
+    height: clamp(240px, 50vw, 460px);
+}
+
+.product-image-detail figcaption {
+    color: var(--muted);
+    font-size: .75rem;
+    margin-top: 6px;
+}
+
+.product-image-detail figcaption a {
+    text-decoration: underline;
+}
+
+.product-image--compare {
+    width: min(100%, 160px);
+    height: 128px;
+    margin: 0 auto 8px;
+}
+
+.product-image-row,
+.search-suggestions a {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.product-image--thumb,
+.product-image--suggestion {
+    flex: none;
+    padding: 4px;
+}
+
+.product-image--thumb {
+    width: 56px;
+    height: 56px;
+}
+
+.product-image--suggestion {
+    width: 38px;
+    height: 38px;
 }

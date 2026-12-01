@@ -1,4 +1,5 @@
 <article class="product" data-wishlist-card>
+    <a class="product-image-link" href="{% url 'apps:product' slug=product.slug %}">{% include "includes/product_image.html" %}</a>
     <div class="product-body">
         {% if product.discount_percent %}
             <span class="product-label">-{{ product.discount_percent }}%</span>
@@ -22,7 +23,8 @@
         {% endif %}
         <b class="price">{{ product.price|floatformat:"0g" }} so'm</b>
         {% if product.store %}<small class="product-store">{{ product.store.name }}</small>{% endif %}
-        <button class="cart-fab" type="button" data-cart data-product-id="{{ product.pk }}">🛒</button>
+        <button class="cart-fab" type="button" data-cart data-product-id="{{ product.pk }}"
+                aria-label="Savatga qo‘shish"{% if not product.stock %} disabled{% endif %}>🛒</button>
         <button class="btn btn-soft compare-toggle" type="button" data-compare
                 data-product-id="{{ product.pk }}"
                 data-in-compare="{% if product.pk in compare_product_ids %}true{% else %}false{% endif %}">

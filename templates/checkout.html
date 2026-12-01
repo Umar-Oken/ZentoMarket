@@ -73,7 +73,10 @@
                     <div class="sum-line" data-checkout-item
                          data-price="{{ item.price|floatformat:'2u' }}"
                          data-quantity="{{ item.quantity }}">
-                        <span>{{ item.product.name }} × {{ item.quantity }}</span>
+                        <div class="product-image-row">
+                            {% include "includes/product_image.html" with product=item.product size="thumb" %}
+                            <span>{{ item.product.name }} × {{ item.quantity }}</span>
+                        </div>
                         <span>{{ item.price|floatformat:"0g" }} so‘m</span>
                     </div>
                 {% endfor %}

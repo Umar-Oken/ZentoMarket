@@ -1,0 +1,18 @@
+{% if variants %}
+    <p><b>Variantlar:</b></p>
+    <div class="option-row">
+        {% for variant in variants %}
+            <button class="option{% if selected_variant.pk == variant.pk %} active{% endif %}" type="button"
+                    data-product-variant
+                    data-variant-id="{{ variant.pk }}"
+                    data-price="{{ variant.final_price|floatformat:'2u' }}"
+                    data-installment="{{ variant.installment_price|floatformat:'2u' }}"
+                    data-stock="{{ variant.stock }}"
+                    aria-pressed="{% if selected_variant.pk == variant.pk %}true{% else %}false{% endif %}"
+                    {% if not variant.stock %}disabled{% endif %}>
+                {{ variant.name }}{% if variant.extra_price %} (+{{ variant.extra_price|floatformat:"0g" }} so‘m){% endif %}
+            </button>
+        {% endfor %}
+    </div>
+{% endif %}
+<input type="hidden" data-selected-variant value="{% if selected_variant %}{{ selected_variant.pk }}{% endif %}">

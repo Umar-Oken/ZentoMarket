@@ -1,0 +1,10 @@
+<figure class="product-image-detail">
+    {% include "includes/product_image.html" with size="detail" product=product only %}
+    {% if product.image and product.image_credit %}
+        <figcaption>
+            Foto: <a href="{{ product.image_credit.source_url }}">{{ product.image_credit.author }}</a> ·
+            <a href="{{ product.image_credit.license_url }}">{{ product.image_credit.license }}</a> ·
+            {{ product.image_credit.changes }}
+        </figcaption>
+    {% endif %}
+</figure>

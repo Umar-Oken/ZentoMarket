@@ -1,0 +1,1 @@
+<img class="product-image product-image--{{ size|default:'card' }}" src="{{ product.image_url }}" alt="{{ image_alt|default:product.name }}"{% if size != "detail" %} loading="lazy"{% endif %}>
