@@ -23,6 +23,28 @@ User = get_user_model()
 
 
 class NotificationChatContactSupportTests(TestCase):
+    def test_invalid_or_foreign_chat_id_keeps_messages_private(self):
+        user = User.objects.create_user(email="chat-id@example.com", username="chat-id", password="password123")
+        other = User.objects.create_user(email="foreign-chat@example.com", username="foreign-chat", password="password123")
+        foreign = Chat.objects.create(user=other, subject="Private subject")
+        ChatMessage.objects.create(chat=foreign, sender=other, text="Private message")
+        self.client.force_login(user)
+        for chat_id in ("abc", str(foreign.pk)):
+            page = self.client.get(reverse("apps:chat"), {"chat": chat_id})
+            self.assertEqual(page.status_code, 200)
+            self.assertNotContains(page, "Private subject")
+            self.assertNotContains(page, "Private message")
+
+    def test_empty_chat_page_and_new_conversation(self):
+        user = User.objects.create_user(email="empty-chat@example.com", username="empty-chat", password="password123")
+        self.client.force_login(user)
+        self.assertContains(self.client.get(reverse("apps:chat")), "Hozircha suhbatlar yo‘q")
+        created = self.client.post(reverse("apps:chat-create"), {"message": "Salom"}, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertEqual(created.status_code, 200)
+        chat_id = created.json()["chat_id"]
+        self.assertContains(self.client.get(reverse("apps:chat"), {"chat": chat_id}), "Salom")
+        self.assertEqual(self.client.get(reverse("apps:chat-messages", args=[chat_id])).status_code, 200)
+
     def setUp(self):
         self.user = User.objects.create_user(
             email="support@example.com",
@@ -68,7 +90,7 @@ class NotificationChatContactSupportTests(TestCase):
         order = Order.objects.create(user=self.user, order_number="ZT-NOTIFY-1")
         self.assertEqual(self.user.notifications.filter(notification_type="order").count(), 1)
 
-        order.status = Order.Status.CONFIRMED
+        order.status = Order.Status.SHIPPED
         order.save(update_fields=["status"])
         order.total = 100_000
         order.save(update_fields=["total"])

@@ -7,7 +7,7 @@
                     data-variant-id="{{ variant.pk }}"
                     data-price="{{ variant.final_price|floatformat:'2u' }}"
                     data-installment="{{ variant.installment_price|floatformat:'2u' }}"
-                    data-stock="{{ variant.stock }}"
+                    data-stock="{{ variant.stock }}" data-product-stock="{{ product.stock }}"
                     aria-pressed="{% if selected_variant.pk == variant.pk %}true{% else %}false{% endif %}"
                     {% if not variant.stock %}disabled{% endif %}>
                 {{ variant.name }}{% if variant.extra_price %} (+{{ variant.extra_price|floatformat:"0g" }} so‘m){% endif %}

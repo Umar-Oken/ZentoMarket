@@ -24,11 +24,11 @@
         <b class="price">{{ product.price|floatformat:"0g" }} so'm</b>
         {% if product.store %}<small class="product-store">{{ product.store.name }}</small>{% endif %}
         <button class="cart-fab" type="button" data-cart data-product-id="{{ product.pk }}"
-                aria-label="Savatga qo‘shish"{% if not product.stock %} disabled{% endif %}>🛒</button>
-        <button class="btn btn-soft compare-toggle" type="button" data-compare
+                aria-label="Savatga qo‘shish"{% if not product.stock or product.has_variants and not product.has_available_variant %} disabled{% endif %}>🛒</button>
+        {% if not recommendation_card %}<button class="btn btn-soft compare-toggle" type="button" data-compare
                 data-product-id="{{ product.pk }}"
                 data-in-compare="{% if product.pk in compare_product_ids %}true{% else %}false{% endif %}">
             {% if product.pk in compare_product_ids %}Taqqoslashdan olib tashlash{% else %}Taqqoslash{% endif %}
-        </button>
+        </button>{% endif %}
     </div>
 </article>

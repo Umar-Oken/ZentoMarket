@@ -42,6 +42,15 @@ class AccountFlowTests(TestCase):
         self.assertEqual(self.user.phone, "+998909876543")
         self.assertEqual(self.other_user.first_name, "")
 
+    def test_profile_accepts_supported_international_number(self):
+        self.client.force_login(self.user)
+        response = self.client.post(reverse("apps:account"), {
+            "first_name": "Ali", "last_name": "Vali", "phone": "+993 71 123456",
+        })
+        self.assertRedirects(response, reverse("apps:account"))
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.phone, "+99371123456")
+
     def test_account_and_header_show_authenticated_user_name_with_username_fallback(self):
         self.client.force_login(self.user)
         response = self.client.get(reverse("apps:account"))

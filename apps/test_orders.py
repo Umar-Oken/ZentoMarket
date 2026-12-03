@@ -1,6 +1,12 @@
 from decimal import Decimal
+from importlib import import_module
+from tempfile import TemporaryDirectory
 
-from django.test import TestCase
+from django.core.files.base import ContentFile
+from django.db import connection
+from django.apps import apps as django_apps
+from types import SimpleNamespace
+from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from .models import (
@@ -10,14 +16,83 @@ from .models import (
     OrderItem,
     Payment,
     Product,
+    ProductVariant,
     Review,
     ReturnRequest,
     Seller,
+    SellerOrder,
+    SellerOrderStatusHistory,
     User,
 )
 
 
 class OrderWorkflowTests(TestCase):
+    def test_legacy_status_migration_updates_orders_shops_and_history(self):
+        migrate_legacy_statuses = import_module(
+            "apps.migrations.0025_alter_order_status_alter_sellerorder_status_and_more"
+        ).migrate_legacy_statuses
+
+        shop_order = SellerOrder.objects.get(order=self.order, seller=self.product.seller)
+        history = SellerOrderStatusHistory.objects.create(
+            seller_order=shop_order, old_status="new", new_status="processing",
+        )
+        Order.objects.filter(pk=self.order.pk).update(status="delivered")
+        SellerOrder.objects.filter(pk=shop_order.pk).update(status="processing")
+        migrate_legacy_statuses(django_apps, SimpleNamespace(connection=connection))
+        self.order.refresh_from_db()
+        shop_order.refresh_from_db()
+        history.refresh_from_db()
+        self.assertEqual(self.order.status, Order.Status.COMPLETED)
+        self.assertEqual(shop_order.status, Order.Status.CONFIRMED)
+        self.assertEqual((history.old_status, history.new_status), (Order.Status.CONFIRMED, Order.Status.CONFIRMED))
+
+    def test_orders_cards_show_all_snapshot_items_and_fallback_image(self):
+        variant = ProductVariant.objects.create(
+            product=self.product, name="Qora", sku="ORDER-BLACK", stock=1,
+        )
+        self.item.variant = variant
+        self.item.product_name = "Buyurtma paytidagi nom"
+        self.item.quantity = 2
+        self.item.save(update_fields=["variant", "product_name", "quantity"])
+        second = Product.objects.create(
+            seller=self.product.seller, category=self.product.category,
+            name="Second product", slug="second-order-product", sku="SECOND-ORDER-PRODUCT",
+            price=Decimal("20000"), stock=1,
+        )
+        OrderItem.objects.create(order=self.order, product=second, seller=second.seller,
+                                 product_name="Ikkinchi mahsulot", price=second.price, quantity=3)
+        self.product.name = "Yangi katalog nomi"
+        self.product.save(update_fields=["name"])
+
+        page = self.client.get(reverse("apps:orders"))
+
+        self.assertContains(page, "Buyurtma paytidagi nom")
+        self.assertNotContains(page, "Yangi katalog nomi")
+        self.assertContains(page, "Ikkinchi mahsulot")
+        self.assertContains(page, "Variant: Qora")
+        self.assertContains(page, "Miqdor: 2 dona")
+        self.assertContains(page, "Miqdor: 3 dona")
+        self.assertContains(page, "product-placeholder.svg", count=2)
+        self.assertNotContains(page, self.other_order.order_number)
+
+    def test_orders_card_uses_current_image_when_file_exists(self):
+        with TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=directory):
+            self.product.image.save("order.png", ContentFile(b"image bytes"), save=True)
+            page = self.client.get(reverse("apps:orders"))
+            self.assertContains(page, self.product.image.url)
+
+    def test_orders_card_handles_missing_catalog_product(self):
+        original_id = self.item.product_id
+        missing_id = original_id + 100000
+        with connection.constraint_checks_disabled():
+            OrderItem.objects.filter(pk=self.item.pk).update(product_id=missing_id)
+            try:
+                page = self.client.get(reverse("apps:orders"))
+                self.assertContains(page, self.item.product_name)
+                self.assertContains(page, "product-placeholder.svg")
+            finally:
+                OrderItem.objects.filter(pk=self.item.pk).update(product_id=original_id)
+
     def setUp(self):
         self.user = User.objects.create_user(
             email="orders@example.com",
@@ -49,7 +124,7 @@ class OrderWorkflowTests(TestCase):
         self.order = Order.objects.create(
             user=self.user,
             order_number="ZT-ORDER-1",
-            status=Order.Status.DELIVERED,
+            status=Order.Status.COMPLETED,
             total=Decimal("100000"),
         )
         self.item = OrderItem.objects.create(
@@ -70,7 +145,7 @@ class OrderWorkflowTests(TestCase):
         self.other_order = Order.objects.create(
             user=other_user,
             order_number="ZT-ORDER-2",
-            status=Order.Status.DELIVERED,
+            status=Order.Status.COMPLETED,
         )
         self.client.force_login(self.user)
 
@@ -79,10 +154,10 @@ class OrderWorkflowTests(TestCase):
             Order.objects.create(
                 user=self.user,
                 order_number=f"ZT-PAGE-{index}",
-                status=Order.Status.NEW,
+                status=Order.Status.CONFIRMED,
             )
 
-        response = self.client.get(reverse("apps:orders"), {"status": Order.Status.NEW})
+        response = self.client.get(reverse("apps:orders"), {"status": Order.Status.CONFIRMED})
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.context["page_obj"].paginator.count, 11)
@@ -96,7 +171,7 @@ class OrderWorkflowTests(TestCase):
 
         self.assertContains(response, self.order.order_number)
         self.assertContains(response, self.product.name)
-        self.assertContains(response, Order.Status.DELIVERED.label)
+        self.assertContains(response, Order.Status.COMPLETED.label)
 
         response = self.client.get(
             reverse("apps:order-detail", kwargs={"order_number": self.other_order.order_number})
@@ -104,9 +179,9 @@ class OrderWorkflowTests(TestCase):
         self.assertEqual(response.status_code, 404)
 
     def test_cancel_allowed_status_restores_stock(self):
-        self.order.status = Order.Status.NEW
+        self.order.status = Order.Status.CONFIRMED
         self.order.save(update_fields=["status"])
-        self.order.seller_orders.update(status=Order.Status.NEW)
+        self.order.seller_orders.update(status=Order.Status.CONFIRMED)
         self.product.stock = 0
         self.product.save(update_fields=["stock"])
 
@@ -129,7 +204,7 @@ class OrderWorkflowTests(TestCase):
         )
 
         self.order.refresh_from_db()
-        self.assertEqual(self.order.status, Order.Status.DELIVERED)
+        self.assertEqual(self.order.status, Order.Status.COMPLETED)
         self.assertEqual(response.status_code, 302)
 
     def test_reorder_adds_only_available_products(self):
@@ -169,7 +244,7 @@ class OrderWorkflowTests(TestCase):
         self.assertEqual(Review.objects.count(), 1)
 
     def test_review_is_rejected_for_non_delivered_order(self):
-        self.order.status = Order.Status.PROCESSING
+        self.order.status = Order.Status.CONFIRMED
         self.order.save(update_fields=["status"])
 
         self.client.post(

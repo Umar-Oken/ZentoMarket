@@ -71,13 +71,13 @@
                 <h2 style="margin-top:0">Buyurtma</h2>
                 {% for item in cart_items %}
                     <div class="sum-line" data-checkout-item
-                         data-price="{{ item.price|floatformat:'2u' }}"
+                         data-price="{{ item.unit_price|floatformat:'2u' }}"
                          data-quantity="{{ item.quantity }}">
                         <div class="product-image-row">
                             {% include "includes/product_image.html" with product=item.product size="thumb" %}
-                            <span>{{ item.product.name }} × {{ item.quantity }}</span>
+                            <span>{{ item.product.name }}{% if item.variant %} — {{ item.variant.name }}{% endif %} × {{ item.quantity }}</span>
                         </div>
-                        <span>{{ item.price|floatformat:"0g" }} so‘m</span>
+                        <span>{{ item.subtotal|floatformat:"0g" }} so‘m</span>
                     </div>
                 {% endfor %}
                 <div class="sum-line"><span>Mahsulotlar ({{ cart_count }})</span><span>{{ cart_total|floatformat:"0g" }} so‘m</span></div>

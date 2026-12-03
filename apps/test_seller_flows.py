@@ -18,6 +18,31 @@ from .models import (
 
 
 class SellerFlowTests(TestCase):
+    def test_two_shop_pickup_order_completes_after_both_shops_finish(self):
+        order = Order.objects.create(
+            user=self.customer, order_number="ZT-TWO-SHOPS", delivery_type=Order.DeliveryType.PICKUP,
+        )
+        for product, seller in ((self.product, self.seller), (self.other_product, self.other_seller)):
+            OrderItem.objects.create(order=order, product=product, seller=seller,
+                                     product_name=product.name, price=product.price)
+        self.client.force_login(self.seller_user)
+        first_url = reverse("apps:seller-order-status", args=[order.order_number])
+        first_page = self.client.get(reverse("apps:seller-order-detail", args=[order.order_number]))
+        self.assertContains(first_page, Order.Status.SHIPPED.label)
+        for status in (Order.Status.SHIPPED, Order.Status.READY_FOR_PICKUP, Order.Status.COMPLETED):
+            self.client.post(first_url, {"status": status})
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.CONFIRMED)
+        self.client.force_login(self.other_seller_user)
+        for status in (Order.Status.SHIPPED, Order.Status.READY_FOR_PICKUP, Order.Status.COMPLETED):
+            self.client.post(first_url, {"status": status})
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.COMPLETED)
+        self.client.force_login(self.customer)
+        detail = self.client.get(reverse("apps:order-detail", args=[order.order_number]))
+        self.assertContains(detail, Order.Status.COMPLETED.label)
+        self.assertNotContains(detail, "Tayyorlanmoqda")
+
     def setUp(self):
         self.category = Category.objects.create(name="Elektronika", slug="electronics")
         self.customer = User.objects.create_user(
@@ -183,12 +208,12 @@ class SellerFlowTests(TestCase):
         first_order = Order.objects.create(
             user=self.customer,
             order_number="ZT-ADMIN-SHOP-A",
-            status=Order.Status.NEW,
+            status=Order.Status.CONFIRMED,
         )
         second_order = Order.objects.create(
             user=self.customer,
             order_number="ZT-ADMIN-SHOP-B",
-            status=Order.Status.NEW,
+            status=Order.Status.CONFIRMED,
         )
         OrderItem.objects.create(
             order=first_order,
@@ -212,20 +237,18 @@ class SellerFlowTests(TestCase):
         self.assertContains(response, second_order.order_number)
 
     def test_seller_order_status_follows_only_allowed_steps_and_notifies_customer(self):
-        order = Order.objects.create(user=self.customer, order_number="ZT-SELLER-1", status=Order.Status.NEW)
+        order = Order.objects.create(user=self.customer, order_number="ZT-SELLER-1", status=Order.Status.CONFIRMED)
         OrderItem.objects.create(order=order, product=self.product, seller=self.seller, product_name="Telefon", price=self.product.price, quantity=1)
         self.client.force_login(self.seller_user)
         status_url = reverse("apps:seller-order-status", args=[order.order_number])
-        self.client.post(status_url, {"status": Order.Status.PROCESSING})
+        self.client.post(status_url, {"status": Order.Status.CONFIRMED})
         self.client.post(status_url, {"status": Order.Status.READY_FOR_PICKUP})
         order.refresh_from_db()
-        self.assertEqual(order.status, Order.Status.NEW)
+        self.assertEqual(order.status, Order.Status.CONFIRMED)
 
         for status in (
-            Order.Status.CONFIRMED,
-            Order.Status.PROCESSING,
             Order.Status.SHIPPED,
-            Order.Status.DELIVERED,
+            Order.Status.COMPLETED,
             Order.Status.RETURNED,
         ):
             response = self.client.post(status_url, {"status": status})
@@ -236,21 +259,19 @@ class SellerFlowTests(TestCase):
         self.assertEqual(
             list(seller_order.status_history.values_list("new_status", flat=True)),
             [
-                Order.Status.CONFIRMED,
-                Order.Status.PROCESSING,
                 Order.Status.SHIPPED,
-                Order.Status.DELIVERED,
+                Order.Status.COMPLETED,
                 Order.Status.RETURNED,
             ],
         )
-        self.assertEqual(SellerOrderStatusHistory.objects.filter(seller_order=seller_order).count(), 5)
+        self.assertEqual(SellerOrderStatusHistory.objects.filter(seller_order=seller_order).count(), 3)
         self.assertTrue(Notification.objects.filter(user=self.customer, notification_type="order").exists())
 
     def test_seller_can_change_own_part_of_mixed_order_but_not_foreign_shop_order(self):
-        mixed = Order.objects.create(user=self.customer, order_number="ZT-MIXED", status=Order.Status.NEW)
+        mixed = Order.objects.create(user=self.customer, order_number="ZT-MIXED", status=Order.Status.CONFIRMED)
         OrderItem.objects.create(order=mixed, product=self.product, seller=self.seller, product_name="Telefon", price=self.product.price, quantity=1)
         OrderItem.objects.create(order=mixed, product=self.other_product, seller=self.other_seller, product_name="Boshqa", price=self.other_product.price, quantity=1)
-        foreign = Order.objects.create(user=self.customer, order_number="ZT-FOREIGN", status=Order.Status.NEW)
+        foreign = Order.objects.create(user=self.customer, order_number="ZT-FOREIGN", status=Order.Status.CONFIRMED)
         OrderItem.objects.create(order=foreign, product=self.other_product, seller=self.other_seller, product_name="Boshqa", price=self.other_product.price, quantity=1)
         self.client.force_login(self.seller_user)
         response = self.client.get(reverse("apps:seller-orders"))
@@ -276,8 +297,8 @@ class SellerFlowTests(TestCase):
         mixed.refresh_from_db()
         foreign.refresh_from_db()
         self.assertEqual(SellerOrder.objects.get(order=mixed, seller=self.seller).status, Order.Status.CONFIRMED)
-        self.assertEqual(SellerOrder.objects.get(order=mixed, seller=self.other_seller).status, Order.Status.NEW)
-        self.assertEqual(foreign.status, Order.Status.NEW)
+        self.assertEqual(SellerOrder.objects.get(order=mixed, seller=self.other_seller).status, Order.Status.CONFIRMED)
+        self.assertEqual(foreign.status, Order.Status.CONFIRMED)
         self.assertFalse(SellerOrder.objects.filter(order=foreign, seller=self.seller).exists())
 
     def test_foreign_product_post_edits_and_deletes_are_blocked(self):
@@ -342,13 +363,17 @@ class SellerFlowTests(TestCase):
         )
         self.client.force_login(self.seller_user)
         status_url = reverse("apps:seller-order-status", args=[order.order_number])
+        self.client.post(status_url, {"status": "processing"})
+        self.client.post(status_url, {"status": Order.Status.COMPLETED})
+        self.assertEqual(SellerOrder.objects.get(order=order, seller=self.seller).status, Order.Status.CONFIRMED)
         for status in (
-            Order.Status.CONFIRMED,
-            Order.Status.PROCESSING,
             Order.Status.SHIPPED,
             Order.Status.READY_FOR_PICKUP,
-            Order.Status.DELIVERED,
+            Order.Status.COMPLETED,
         ):
+            if status == Order.Status.READY_FOR_PICKUP:
+                page = self.client.get(reverse("apps:seller-order-detail", args=[order.order_number]))
+                self.assertNotContains(page, 'name="status" value="completed"')
             self.client.post(status_url, {"status": status})
 
         seller_order = SellerOrder.objects.get(order=order, seller=self.seller)
@@ -356,16 +381,16 @@ class SellerFlowTests(TestCase):
         self.assertEqual(history[-2].new_status, Order.Status.READY_FOR_PICKUP)
         self.assertEqual(history[-2].changed_by, self.seller_user)
         self.assertIsNotNone(history[-2].changed_at)
-        self.assertEqual(history[-1].new_status, Order.Status.DELIVERED)
+        self.assertEqual(history[-1].new_status, Order.Status.COMPLETED)
 
         self.client.force_login(self.customer)
         response = self.client.get(reverse("apps:order-detail", args=[order.order_number]))
         self.assertContains(response, Order.Status.READY_FOR_PICKUP.label)
-        self.assertContains(response, Order.Status.DELIVERED.label)
+        self.assertContains(response, Order.Status.COMPLETED.label)
         self.assertTrue(Notification.objects.filter(user=self.customer, notification_type="order").exists())
 
     def test_shop_cancellation_restores_only_its_stock_and_customer_cancel_does_not_restore_twice(self):
-        order = Order.objects.create(user=self.customer, order_number="ZT-CANCEL-MIXED", status=Order.Status.NEW)
+        order = Order.objects.create(user=self.customer, order_number="ZT-CANCEL-MIXED", status=Order.Status.CONFIRMED)
         OrderItem.objects.create(order=order, product=self.product, seller=self.seller, product_name="Telefon", price=self.product.price, quantity=1)
         OrderItem.objects.create(order=order, product=self.other_product, seller=self.other_seller, product_name="Boshqa", price=self.other_product.price, quantity=1)
         self.client.force_login(self.seller_user)

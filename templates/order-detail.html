@@ -39,7 +39,7 @@
                     {% for event in shop_order.status_history.all %}
                         <li>{{ event.get_new_status_display }} · {{ event.changed_at|date:"d.m.Y H:i" }}</li>
                     {% empty %}
-                        <li>Yangi buyurtma · {{ shop_order.created_at|date:"d.m.Y H:i" }}</li>
+                        <li>Qabul qilindi · {{ shop_order.created_at|date:"d.m.Y H:i" }}</li>
                     {% endfor %}
                 </ul>
             </section>
@@ -96,7 +96,7 @@
                 {% csrf_token %}
                 <button class="btn" type="submit">Qayta xarid qilish</button>
             </form>
-            {% if order.status == "new" or order.status == "confirmed" %}
+            {% if order.status == "confirmed" %}
                 <form method="post" action="{% url 'apps:order-cancel' order_number=order.order_number %}" onsubmit="return confirm('Buyurtmani bekor qilasizmi?');">
                     {% csrf_token %}
                     <button class="btn btn-outline" type="submit">Buyurtmani bekor qilish</button>
@@ -104,7 +104,7 @@
             {% endif %}
         </div>
 
-        {% if order.status == "delivered" and not return_request %}
+        {% if order.status == "completed" and not return_request %}
             <section class="form-section">
                 <h2>Qaytarish so‘rovi</h2>
                 <form method="post" action="{% url 'apps:order-return' order_number=order.order_number %}">

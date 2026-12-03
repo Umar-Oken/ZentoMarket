@@ -55,8 +55,7 @@
                             data-in-compare="{% if product.pk in compare_product_ids %}true{% else %}false{% endif %}">
                         {% if product.pk in compare_product_ids %}Taqqoslashdan olib tashlash{% else %}Taqqoslash{% endif %}
                     </button>
-                    <a class="btn{% if not display_stock %} is-disabled{% endif %}" href="{% url 'apps:checkout' %}"
-                       data-purchase-action aria-disabled="{% if display_stock %}false{% else %}true{% endif %}">Hozir xarid qilish</a>
+                    <button class="btn" type="button" data-buy-now data-purchase-action{% if not display_stock %} disabled{% endif %}>Hozir xarid qilish</button>
                 </div>
             </div>
         </div>

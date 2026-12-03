@@ -338,12 +338,10 @@ class Address(TimeStampedModel):
 
 class Order(TimeStampedModel):
     class Status(models.TextChoices):
-        NEW = "new", "Yangi"
         CONFIRMED = "confirmed", "Qabul qilindi"
-        PROCESSING = "processing", "Tayyorlanmoqda"
         SHIPPED = "shipped", "Yetkazib berilmoqda"
         READY_FOR_PICKUP = "ready_for_pickup", "Punktga yetib keldi"
-        DELIVERED = "delivered", "Yetkazib berildi"
+        COMPLETED = "completed", "Yakunlandi"
         CANCELLED = "cancelled", "Bekor qilingan"
         RETURNED = "returned", "Qaytarilgan"
 
@@ -368,7 +366,7 @@ class Order(TimeStampedModel):
     )
     total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     delivery_fee = models.DecimalField(max_digits=12, decimal_places=2, default=0)
-    status = models.CharField(max_length=20, choices=Status.choices, default=Status.NEW)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.CONFIRMED)
     delivery_type = models.CharField(max_length=20, choices=DeliveryType.choices, default=DeliveryType.ADDRESS)
     payment_type = models.CharField(max_length=20, choices=PaymentType.choices, default=PaymentType.CARD)
     notes = models.TextField(blank=True)
@@ -399,7 +397,7 @@ class SellerOrder(TimeStampedModel):
 
     order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name="seller_orders")
     seller = models.ForeignKey(Seller, on_delete=models.PROTECT, related_name="seller_orders")
-    status = models.CharField(max_length=20, choices=Order.Status.choices, default=Order.Status.NEW)
+    status = models.CharField(max_length=20, choices=Order.Status.choices, default=Order.Status.CONFIRMED)
 
     class Meta:
         ordering = ["-created_at"]

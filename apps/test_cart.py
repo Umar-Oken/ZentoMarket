@@ -4,10 +4,49 @@ from django.test import Client, TestCase
 from django.urls import reverse
 
 from .models import CartItem, Category, Product, ProductVariant, Seller, User
-from .services import CartError, CartService
+from .services import CartError, CartRecommendationService, CartService
 
 
 class CartServiceTests(TestCase):
+    def test_all_variants_unavailable_rejects_unqualified_add(self):
+        self.variant.stock = 0
+        self.variant.save(update_fields=["stock"])
+        response = self.client.post(reverse("apps:cart-add"), {"product_id": self.product.pk})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("variantlari qoldig‘i tugagan", response.json()["error"])
+        card = self.client.get(reverse("apps:search"), {"q": "Phone"})
+        self.assertContains(card, f'data-product-id="{self.product.pk}"')
+        self.assertContains(card, 'aria-label="Savatga qo‘shish" disabled')
+        self.variant.delete()
+        self.assertEqual(self.client.post(reverse("apps:cart-add"), {"product_id": self.product.pk}).status_code, 200)
+
+    def test_deleted_guest_product_does_not_break_cart_or_recommendations(self):
+        second = Product.objects.create(
+            seller=self.product.seller, category=self.product.category,
+            name="Second item", slug="second-cart-item", sku="SECOND-CART-ITEM",
+            price=Decimal("40.00"), stock=3,
+        )
+        for product in (self.product, second):
+            self.assertEqual(self.client.post(reverse("apps:cart-add"), {"product_id": product.pk}).status_code, 200)
+        self.product.delete()
+        page = self.client.get(reverse("apps:cart"))
+        self.assertContains(page, "Second item")
+        self.assertEqual(page.context["cart_total"], Decimal("40.00"))
+        self.assertEqual(page.context["cart_count"], 1)
+        self.assertEqual(self.client.get(reverse("apps:cart-recommendations")).status_code, 200)
+
+    def test_search_suggestion_respects_default_stock_filter(self):
+        Product.objects.filter(pk=self.product.pk).update(stock=0)
+        suggestions = self.client.get(reverse("apps:search-suggestions"), {"q": "Phone"})
+        self.assertEqual(suggestions.json()["suggestions"], [])
+        results = self.client.get(reverse("apps:search"), {"q": "Phone", "availability": "out_of_stock"})
+        self.assertContains(results, self.product.name)
+
+    def test_invalid_price_filters_return_normal_pages(self):
+        for value in ("NaN", "Infinity", "-1", "abc", "9" * 60):
+            self.assertEqual(self.client.get(reverse("apps:search"), {"q": "Phone", "min_price": value}).status_code, 200)
+            self.assertEqual(self.client.get(reverse("apps:category", args=[self.product.category.slug]), {"max_price": value}).status_code, 200)
+
     def setUp(self):
         self.user = User.objects.create_user(
             email="customer-cart@example.com",
@@ -63,6 +102,41 @@ class CartServiceTests(TestCase):
         CartService.clear(self.user)
         self.assertFalse(CartItem.objects.filter(cart__user=self.user).exists())
 
+    def test_summary_uses_current_backend_price_for_line_totals(self):
+        item = CartService.add(self.user, self.product.pk, quantity=2)
+        self.product.price = Decimal("85.00")
+        self.product.save(update_fields=["price", "updated_at"])
+
+        items, count, total = CartService.summary(item.cart)
+
+        self.assertEqual(count, 2)
+        self.assertEqual(items[0].unit_price, Decimal("85.00"))
+        self.assertEqual(items[0].subtotal, Decimal("170.00"))
+        self.assertEqual(total, Decimal("170.00"))
+
+    def test_recommendations_prefer_complementary_catalogue_product(self):
+        accessories = Category.objects.create(name="Telefon aksessuarlari", slug="phone-accessories")
+        case = Product.objects.create(
+            seller=self.product.seller, category=accessories,
+            name="Smartfon uchun himoya chexoli", slug="phone-case-cart",
+            sku="PHONE-CASE-CART", price=Decimal("25.00"), stock=5,
+        )
+        unrelated = Product.objects.create(
+            seller=self.product.seller, category=accessories,
+            name="Avtomobil gilamchasi", slug="car-mat-cart",
+            sku="CAR-MAT-CART", price=Decimal("25.00"), stock=5,
+        )
+        self.product.name = "Smartfon"
+        self.product.save(update_fields=["name", "updated_at"])
+        item = CartService.add(self.user, self.product.pk)
+        items, _, _ = CartService.summary(item.cart)
+
+        recommendation_ids = CartRecommendationService.recommend_ids(items)
+
+        self.assertIn(case.pk, recommendation_ids)
+        self.assertNotIn(self.product.pk, recommendation_ids)
+        self.assertNotIn(unrelated.pk, recommendation_ids)
+
     def test_guest_api_keeps_cart_in_its_own_session(self):
         response = self.client.post(reverse("apps:cart-add"), {
             "product_id": self.product.pk, "variant_id": self.variant.pk,
@@ -72,6 +146,7 @@ class CartServiceTests(TestCase):
         self.assertEqual(response.json(), {
             "success": True, "cart_count": 1, "cart_total": "110.00",
             "item_id": item_id, "quantity": 1,
+            "item_price": "110.00", "item_subtotal": "110.00",
         })
         cart = reverse("apps:cart")
         self.assertContains(self.client.get(cart), "Black")
@@ -90,6 +165,7 @@ class CartServiceTests(TestCase):
         self.assertEqual(response.json(), {
             "success": True, "cart_count": 2, "cart_total": "220.00",
             "item_id": item_id, "quantity": 2,
+            "item_price": "110.00", "item_subtotal": "220.00",
         })
         self.assertEqual(self.client.post(update, {"quantity": 3}).status_code, 400)
         self.assertEqual(self.client.get(cart).context["cart_count"], 2)

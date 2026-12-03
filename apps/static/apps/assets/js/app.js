@@ -1,5 +1,15 @@
 const $ = (s, c = document) => c.querySelector(s), $$ = (s, c = document) => [...c.querySelectorAll(s)];
 
+$$('[data-category-carousel]').forEach((carousel) => {
+    const track = $('[data-category-track]', carousel);
+    $$('[data-category-scroll]', carousel).forEach((button) => {
+        button.addEventListener('click', () => {
+            const direction = button.dataset.categoryScroll === 'next' ? 1 : -1;
+            track.scrollBy({left: direction * Math.max(track.clientWidth * .78, 220), behavior: 'smooth'});
+        });
+    });
+});
+
 $$('[data-search-suggestions]').forEach((form) => {
     const input = $('[name="q"]', form);
     const suggestions = $('.search-suggestions', form);
@@ -88,7 +98,7 @@ const updateVariantSelection = (button) => {
 
     const price = button.dataset.price;
     const installment = button.dataset.installment;
-    const stock = Number(button.dataset.stock || 0);
+    const stock = Math.min(Number(button.dataset.stock || 0), Number(button.dataset.productStock || 0));
     const variantId = button.dataset.variantId;
 
     if (priceEl) priceEl.textContent = formatMoney(price);
@@ -135,7 +145,10 @@ const updateWishlistButtons = (productId, isInWishlist) => {
     });
 };
 
-$$('[data-wishlist]').forEach(b => b.addEventListener('click', async (e) => {
+const bindWishlistButtons = (root = document) => $$('[data-wishlist]', root).forEach(b => {
+    if (b.dataset.wishlistBound) return;
+    b.dataset.wishlistBound = 'true';
+    b.addEventListener('click', async (e) => {
     e.preventDefault();
     const productId = b.dataset.productId;
 
@@ -177,7 +190,10 @@ $$('[data-wishlist]').forEach(b => b.addEventListener('click', async (e) => {
         console.error('Wishlist error:', error);
         toast('Xatolik yuz berdi');
     }
-}));
+    });
+});
+
+bindWishlistButtons();
 
 const updateCompareButtons = (productId, inCompare) => {
     $$(`[data-compare][data-product-id="${productId}"]`).forEach((button) => {
@@ -259,7 +275,10 @@ const sendCartRequest = async (url, values) => {
     return data;
 };
 
-$$('[data-cart]').forEach((button) => button.addEventListener('click', async () => {
+const bindCartButtons = (root = document) => $$('[data-cart]', root).forEach((button) => {
+    if (button.dataset.cartBound) return;
+    button.dataset.cartBound = 'true';
+    button.addEventListener('click', async () => {
     const detail = button.closest('[data-product-detail]');
     button.disabled = true;
     try {
@@ -269,12 +288,61 @@ $$('[data-cart]').forEach((button) => button.addEventListener('click', async () 
             quantity: 1,
         });
         toast('Mahsulot savatga qo‘shildi');
+        if (window.location.pathname === '/cart/') window.location.reload();
+        refreshCartRecommendations();
     } catch (error) {
         toast(error.message);
     } finally {
         button.disabled = false;
     }
-}));
+    });
+});
+
+$('[data-buy-now]')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    const detail = button.closest('[data-product-detail]');
+    button.disabled = true;
+    try {
+        await postCart('/cart/add/', {
+            product_id: detail.dataset.productId,
+            variant_id: detail.querySelector('[data-selected-variant]')?.value || '',
+            quantity: 1,
+        });
+        window.location.href = '/checkout/';
+    } catch (error) {
+        toast(error.message);
+        button.disabled = false;
+    }
+});
+
+const bindRecommendationCarousels = (root = document) => $$('[data-recommendation-carousel]', root).forEach((carousel) => {
+    if (carousel.dataset.recommendationBound) return;
+    carousel.dataset.recommendationBound = 'true';
+    const track = $('[data-recommendation-track]', carousel);
+    $$('[data-recommendation-scroll]', carousel).forEach((button) => button.addEventListener('click', () => {
+        const direction = button.dataset.recommendationScroll === 'next' ? 1 : -1;
+        track?.scrollBy({left: direction * Math.max(track.clientWidth * .82, 260), behavior: 'smooth'});
+    }));
+});
+
+const refreshCartRecommendations = async () => {
+    const target = document.querySelector('[data-cart-recommendations]');
+    if (!target) return;
+    try {
+        const response = await fetch('/cart/recommendations/', {headers: {'X-Requested-With': 'XMLHttpRequest'}});
+        if (!response.ok) return;
+        const data = await response.json();
+        target.innerHTML = data.html || '';
+        bindCartButtons(target);
+        bindWishlistButtons(target);
+        bindRecommendationCarousels(target);
+    } catch {
+        // Recommendations are progressive enhancement; cart actions still succeed.
+    }
+};
+
+bindCartButtons();
+bindRecommendationCarousels();
 
 function getCookie(name) {
     let cookieValue = null;
@@ -292,20 +360,48 @@ function getCookie(name) {
 }
 $$('[data-cart-item]').forEach((item) => {
     const currentQuantity = () => Number(item.querySelector('[data-quantity]')?.textContent || 1);
+    const money = (value) => `${new Intl.NumberFormat('uz-UZ', {maximumFractionDigits: 0}).format(Number(value || 0))} so‘m`;
+    const updateCartSummary = (data) => {
+        $$('[data-summary-count]').forEach((node) => node.textContent = `${data.cart_count} dona`);
+        $$('[data-summary-total], [data-summary-grand-total]').forEach((node) => node.textContent = money(data.cart_total));
+    };
+    const revealEmptyCart = () => {
+        document.querySelector('[data-cart-layout]')?.remove();
+        document.querySelector('[data-cart-empty]')?.removeAttribute('hidden');
+    };
     $$('[data-qty] button', item).forEach((button) => button.addEventListener('click', async () => {
         const quantity = currentQuantity() + (button.dataset.step === 'up' ? 1 : -1);
         if (quantity < 1) return;
+        const quantityButtons = $$('[data-qty] button', item);
+        quantityButtons.forEach((control) => control.disabled = true);
         try {
-            await postCart(item.dataset.updateUrl, {quantity});
-            window.location.reload();
+            const data = await postCart(item.dataset.updateUrl, {quantity});
+            item.querySelector('[data-quantity]').textContent = data.quantity;
+            item.querySelector('[data-unit-price]').textContent = `${money(data.item_price)} / dona`;
+            item.querySelector('[data-subtotal]').textContent = money(data.item_subtotal);
+            const summaryItem = document.querySelector(`[data-summary-item="${item.dataset.itemId}"]`);
+            const summaryQuantity = summaryItem?.querySelector('[data-summary-quantity]');
+            const summarySubtotal = summaryItem?.querySelector('[data-summary-subtotal]');
+            if (summaryQuantity) summaryQuantity.textContent = data.quantity;
+            if (summarySubtotal) summarySubtotal.textContent = money(data.item_subtotal);
+            updateCartSummary(data);
+            refreshCartRecommendations();
         } catch (error) {
             toast(error.message);
+        } finally {
+            quantityButtons.forEach((control) => control.disabled = false);
         }
     }));
     item.querySelector('[data-remove-item]')?.addEventListener('click', async () => {
         try {
-            await postCart(item.dataset.removeUrl);
-            window.location.reload();
+            const data = await postCart(item.dataset.removeUrl);
+            document.querySelector(`[data-summary-item="${item.dataset.itemId}"]`)?.remove();
+            const seller = item.closest('[data-cart-seller]');
+            item.remove();
+            if (seller && !seller.querySelector('[data-cart-item]')) seller.remove();
+            updateCartSummary(data);
+            if (!document.querySelector('[data-cart-item]')) revealEmptyCart();
+            refreshCartRecommendations();
         } catch (error) {
             toast(error.message);
         }
@@ -317,7 +413,9 @@ document.querySelector('[data-clear-cart]')?.addEventListener('click', async (ev
     button.disabled = true;
     try {
         await postCart(button.dataset.clearUrl);
-        window.location.reload();
+        document.querySelector('[data-cart-layout]')?.remove();
+        document.querySelector('[data-cart-empty]')?.removeAttribute('hidden');
+        refreshCartRecommendations();
     } catch (error) {
         button.disabled = false;
         toast(error.message);
@@ -351,17 +449,6 @@ if (checkoutForm) {
     });
     updateDelivery();
 }
-$('.chat-form')?.addEventListener('submit', e => {
-    e.preventDefault();
-    const i = $('input', e.currentTarget);
-    if (!i.value.trim()) return;
-    const d = document.createElement('div');
-    d.className = 'msg me';
-    d.textContent = i.value;
-    $('.messages').append(d);
-    i.value = '';
-    $('.messages').scrollTop = $('.messages').scrollHeight
-});
 const mobileMenu = $('.mobile-menu');
 const siteNavigation = $('#site-navigation');
 mobileMenu?.addEventListener('click', () => {

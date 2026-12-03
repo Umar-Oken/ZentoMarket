@@ -65,6 +65,7 @@
     };
     const appendMessage = (message) => {
         if (!messagesBox) return;
+        if (messagesBox.querySelector(`[data-message-id="${Number(message.id)}"]`)) return;
         const node = document.createElement('div');
         node.className = 'msg' + (message.is_mine ? ' me' : '');
         node.dataset.messageId = message.id;
@@ -78,6 +79,10 @@
             const input = form.querySelector('input[name="message"]');
             const text = input.value.trim();
             if (!text) return;
+            const submit = form.querySelector('button[type="submit"]');
+            if (submit.disabled) return;
+            submit.disabled = true;
+            try {
             const payload = new URLSearchParams({ message: text });
             if (activeChatId) payload.append('chat_id', activeChatId);
             const response = await fetch(activeChatId ? '{% url "apps:chat-send" %}' : '{% url "apps:chat-create" %}', {
@@ -96,8 +101,14 @@
             } else {
                 toast(data.error || 'Xabar yuborilmadi.');
             }
+            } catch {
+                toast('Xabar yuborilmadi.');
+            } finally {
+                submit.disabled = false;
+            }
         });
     }
+    {% if active_chat_id %}
     if (activeChatId) {
         setInterval(async () => {
             const since = lastMessageId();
@@ -111,6 +122,7 @@
             }
         }, 4000);
     }
+    {% endif %}
     document.querySelector('[data-create-chat]')?.addEventListener('click', () => {
         const subject = prompt('Suhbat mavzusini kiriting:', 'Zento yordam');
         if (!subject) return;

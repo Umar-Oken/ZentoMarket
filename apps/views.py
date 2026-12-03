@@ -16,12 +16,14 @@ from django.core.paginator import Paginator
 from django.core.exceptions import PermissionDenied
 from django.db.models.deletion import ProtectedError
 from django.db import IntegrityError, transaction
-from django.db.models import Avg, Case, Count, F, IntegerField, Max, OuterRef, Prefetch, Q, Subquery, Sum, Value, When
+from django.db.models import Avg, Case, Count, Exists, F, IntegerField, Max, OuterRef, Prefetch, Q, Subquery, Sum, Value, When
 from django.db.models.functions import Coalesce
 from django.db.models.functions import TruncMonth
 from django.utils import timezone
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
+from django.template.loader import render_to_string
+from django.templatetags.static import static
 from django.urls import reverse, reverse_lazy
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils.text import slugify
@@ -71,6 +73,7 @@ from .models import (
 from .services import (
     AddressService,
     CartError,
+    CartRecommendationService,
     CartService,
     ChatService,
     CheckoutError,
@@ -97,6 +100,8 @@ def card_products(in_stock=True):
         .annotate(
             average_rating=Coalesce(Avg("reviews__rating"), Value(0.0)),
             review_count=Count("reviews", distinct=True),
+            has_variants=Exists(ProductVariant.objects.filter(product_id=OuterRef("pk"))),
+            has_available_variant=Exists(ProductVariant.objects.filter(product_id=OuterRef("pk"), is_active=True, stock__gt=0)),
         )
     )
 
@@ -153,7 +158,7 @@ def decimal_query_value(params, name):
         number = Decimal(value)
     except InvalidOperation:
         return None
-    return number if number >= 0 else None
+    return number if number.is_finite() and 0 <= number <= Decimal("9999999999.99") else None
 
 
 def filter_and_sort_products(queryset, params):
@@ -319,7 +324,7 @@ class ProductDetailView(TemplateView):
             else None
         )
         display_price = selected_variant.final_price if selected_variant else product.price
-        display_stock = selected_variant.stock if selected_variant else product.stock
+        display_stock = min(product.stock, selected_variant.stock) if selected_variant else product.stock
         related_products = with_sales_count(card_products().filter(
             category=product.category
         ).exclude(pk=product.pk)).order_by("-sales_count", "-average_rating", "-created_at")[:5]
@@ -591,31 +596,64 @@ class CartView(TemplateView):
             CartService.summary(cart) if cart else CartService.guest_summary(self.request.session)
         )
         for item in items:
-            item.current_price = item.variant.final_price if item.variant else item.product.price
-            item.price_changed = item.current_price != item.price
-            item.subtotal = item.price * item.quantity
+            # ``summary`` supplies the current backend price and line total.
+            # Keep this assignment for compatibility with session cart lines.
+            item.current_price = item.unit_price
         context.update({
             "cart": cart,
             "cart_items": items,
             "cart_count": count,
             "cart_total": total,
+            **cart_recommendation_context(self.request, items),
         })
         return context
+
+
+def cart_recommendation_context(request, cart_items):
+    """Prepare ranked cards in one annotated query, preserving service ranking."""
+    recommendation_ids = CartRecommendationService.recommend_ids(cart_items)
+    if not recommendation_ids:
+        return {"recommendation_products": [], "recommendation_is_popular": not cart_items}
+    rank = Case(*[When(pk=product_id, then=index) for index, product_id in enumerate(recommendation_ids)], output_field=IntegerField())
+    products = with_sales_count(card_products().filter(pk__in=recommendation_ids)).order_by(rank)
+    return {
+        "recommendation_products": products,
+        "recommendation_is_popular": not cart_items,
+    }
+
+
+@require_GET
+def cart_recommendations(request):
+    cart = CartService.get_cart(request.user) if request.user.is_authenticated else None
+    items, _, _ = CartService.summary(cart) if cart else CartService.guest_summary(request.session)
+    return JsonResponse({
+        "html": render_to_string(
+            "includes/cart_recommendations.html",
+            cart_recommendation_context(request, items),
+            request=request,
+        ),
+    })
 
 
 def _cart_response(request, account_action, guest_action, *args):
     try:
         if request.user.is_authenticated:
             result = account_action(request.user, *args)
-            _, count, total = CartService.summary(CartService.get_cart(request.user))
+            items, count, total = CartService.summary(CartService.get_cart(request.user))
         else:
-            result, (_, count, total) = CartService.mutate_guest_cart(request.session, guest_action, *args)
+            result, (items, count, total) = CartService.mutate_guest_cart(request.session, guest_action, *args)
     except CartError as exc:
         return JsonResponse({"success": False, "error": str(exc)}, status=400)
     data = {"success": True, "cart_count": count, "cart_total": str(total)}
     if result is not None:
         data["item_id"] = result.pk
         data["quantity"] = result.quantity
+        # Return the server-calculated values so cart UI can update without a
+        # page reload and never has to infer a discounted/variant price itself.
+        changed_item = next((item for item in items if item.pk == result.pk), None)
+        if changed_item:
+            data["item_price"] = str(changed_item.unit_price)
+            data["item_subtotal"] = str(changed_item.subtotal)
     return JsonResponse(data)
 
 
@@ -715,7 +753,7 @@ def search_suggestions(request):
     query = request.GET.get("q", "").strip()
     if not query:
         return JsonResponse({"suggestions": []})
-    matches = SearchView.matching_products(query).alias(
+    matches = SearchView.matching_products(query).filter(stock__gt=0).alias(
         name_rank=Case(When(name__icontains=query, then=0), default=1),
     ).order_by("name_rank", "name", "pk").select_related(None).only("name", "slug", "image")[:3]
     return JsonResponse({
@@ -893,15 +931,15 @@ class SellerDashboardView(SellerRequiredMixin, TemplateView):
             "inactive_product_count": products.filter(is_active=False).count(),
             "out_of_stock_product_count": products.filter(is_active=True, stock=0).count(),
             "order_count": SellerOrder.objects.filter(seller=self.seller).count(),
-            "new_order_count": SellerOrder.objects.filter(seller=self.seller, status=Order.Status.NEW).count(),
+            "accepted_order_count": SellerOrder.objects.filter(seller=self.seller, status=Order.Status.CONFIRMED).count(),
             "shipping_order_count": SellerOrder.objects.filter(seller=self.seller, status=Order.Status.SHIPPED).count(),
             "pickup_order_count": SellerOrder.objects.filter(
                 seller=self.seller,
                 status=Order.Status.READY_FOR_PICKUP,
             ).count(),
-            "delivered_order_count": SellerOrder.objects.filter(
+            "completed_order_count": SellerOrder.objects.filter(
                 seller=self.seller,
-                status=Order.Status.DELIVERED,
+                status=Order.Status.COMPLETED,
             ).count(),
             "today_sales": today_sales,
             "monthly_sales": monthly_sales,
@@ -1168,7 +1206,7 @@ class AccountView(LoginRequiredMixin, TemplateView):
         )
         context.update({
             "form": kwargs.get("form", self.get_form()),
-            "active_order_count": active_orders.exclude(status=Order.Status.DELIVERED).count(),
+            "active_order_count": active_orders.exclude(status=Order.Status.COMPLETED).count(),
             "wishlist_count": self.request.user.wishlist_items.count(),
             "order_count": self.request.user.orders.count(),
             "recent_order": active_orders.prefetch_related("items").first(),
@@ -1256,7 +1294,8 @@ class OrdersView(LoginRequiredMixin, TemplateView):
         orders = self.request.user.orders.prefetch_related(
             Prefetch(
                 "items",
-                queryset=OrderItem.objects.select_related("product", "variant", "seller"),
+                queryset=OrderItem.objects.select_related("variant"),
+                to_attr="display_items",
             )
         ).order_by("-created_at")
         status = self.request.GET.get("status", "").strip()
@@ -1278,6 +1317,22 @@ class OrdersView(LoginRequiredMixin, TemplateView):
             date_to = ""
         paginator = Paginator(orders, 10)
         page_obj = paginator.get_page(self.request.GET.get("page"))
+        page_obj.object_list = list(page_obj.object_list)
+        product_ids = {item.product_id for order in page_obj.object_list for item in order.display_items}
+        products = Product.objects.only("image").in_bulk(product_ids)
+        fallback_image = static("apps/assets/img/product-placeholder.svg")
+        image_urls = {}
+        for product_id, product in products.items():
+            try:
+                image_urls[product_id] = (
+                    product.image.url if product.image and product.image.storage.exists(product.image.name)
+                    else fallback_image
+                )
+            except (OSError, ValueError):
+                image_urls[product_id] = fallback_image
+        for order in page_obj.object_list:
+            for item in order.display_items:
+                item.display_image_url = image_urls.get(item.product_id, fallback_image)
         context.update({
             "orders": page_obj,
             "page_obj": page_obj,
@@ -1316,19 +1371,32 @@ class OrderDetailView(LoginRequiredMixin, TemplateView):
             review.product_id: review
             for review in Review.objects.filter(order=order, user=self.request.user)
         }
-        status_values = list(Order.Status.values)
+        status_values = [Order.Status.CONFIRMED, Order.Status.SHIPPED]
+        if order.delivery_type == Order.DeliveryType.PICKUP:
+            status_values.append(Order.Status.READY_FOR_PICKUP)
+        status_values.append(Order.Status.COMPLETED)
         current_index = status_values.index(order.status) if order.status in status_values else -1
+        if order.status == Order.Status.RETURNED:
+            current_index = len(status_values) - 1
         timeline = []
-        for index, (value, label) in enumerate(Order.Status.choices):
+        status_labels = dict(Order.Status.choices)
+        for index, value in enumerate(status_values):
             timeline.append({
                 "value": value,
-                "label": label,
-                "completed": order.status != Order.Status.CANCELLED and index <= current_index,
+                "label": status_labels[value],
+                "completed": index <= current_index,
                 "current": value == order.status,
+            })
+        if order.status in (Order.Status.CANCELLED, Order.Status.RETURNED):
+            timeline.append({
+                "value": order.status,
+                "label": status_labels[order.status],
+                "completed": True,
+                "current": True,
             })
         for item in order.items.all():
             item.user_review = reviews.get(item.product_id)
-            if order.status == Order.Status.DELIVERED and not item.user_review:
+            if order.status == Order.Status.COMPLETED and not item.user_review:
                 item.review_form = ReviewForm()
         context.update({
             "order": order,
@@ -1377,8 +1445,8 @@ def reorder(request, order_number):
 def create_review(request, order_number, item_id):
     order = get_object_or_404(Order, user=request.user, order_number=order_number)
     item = get_object_or_404(OrderItem, order=order, pk=item_id)
-    if order.status != Order.Status.DELIVERED:
-        messages.error(request, "Sharh faqat yetkazilgan buyurtma uchun yoziladi.")
+    if order.status != Order.Status.COMPLETED:
+        messages.error(request, "Sharh faqat yakunlangan buyurtma uchun yoziladi.")
         return redirect("apps:order-detail", order_number=order_number)
     form = ReviewForm(request.POST)
     if not form.is_valid():
@@ -1387,8 +1455,8 @@ def create_review(request, order_number, item_id):
     try:
         with transaction.atomic():
             locked_order = Order.objects.select_for_update().get(pk=order.pk, user=request.user)
-            if locked_order.status != Order.Status.DELIVERED:
-                raise OrderActionError("Sharh faqat yetkazilgan buyurtma uchun yoziladi.")
+            if locked_order.status != Order.Status.COMPLETED:
+                raise OrderActionError("Sharh faqat yakunlangan buyurtma uchun yoziladi.")
             Review.objects.create(
                 user=request.user,
                 product=item.product,
@@ -1410,8 +1478,8 @@ def create_review(request, order_number, item_id):
 @require_POST
 def request_return(request, order_number):
     order = get_object_or_404(Order, user=request.user, order_number=order_number)
-    if order.status != Order.Status.DELIVERED:
-        messages.error(request, "Qaytarish so‘rovi faqat yetkazilgan buyurtma uchun yuboriladi.")
+    if order.status != Order.Status.COMPLETED:
+        messages.error(request, "Qaytarish so‘rovi faqat yakunlangan buyurtma uchun yuboriladi.")
         return redirect("apps:order-detail", order_number=order_number)
     form = ReturnRequestForm(request.POST)
     if not form.is_valid():
@@ -1420,8 +1488,8 @@ def request_return(request, order_number):
     try:
         with transaction.atomic():
             locked_order = Order.objects.select_for_update().get(pk=order.pk, user=request.user)
-            if locked_order.status != Order.Status.DELIVERED:
-                raise OrderActionError("Qaytarish so‘rovi faqat yetkazilgan buyurtma uchun yuboriladi.")
+            if locked_order.status != Order.Status.COMPLETED:
+                raise OrderActionError("Qaytarish so‘rovi faqat yakunlangan buyurtma uchun yuboriladi.")
             ReturnRequest.objects.create(
                 order=locked_order,
                 user=request.user,
@@ -1486,7 +1554,7 @@ class ChatView(LoginRequiredMixin, TemplateView):
         )
         active_chat_id = self.request.GET.get("chat")
         active_chat = None
-        if active_chat_id:
+        if active_chat_id and active_chat_id.isascii() and active_chat_id.isdecimal() and len(active_chat_id) <= 18:
             active_chat = chats.filter(pk=active_chat_id).first()
         if active_chat is None:
             active_chat = chats.first()
@@ -1940,7 +2008,7 @@ class SellerOrdersView(SellerRequiredMixin, TemplateView):
         for seller_order in page_obj:
             seller_order.available_transitions = [
                 {"value": value, "label": status_labels[value]}
-                for value in SellerOrderService.ALLOWED_TRANSITIONS.get(seller_order.status, ())
+                for value in SellerOrderService.allowed_transitions(seller_order)
             ]
             seller_order.shop_items = list(seller_order.order.items.all())
         context.update({
@@ -2004,7 +2072,7 @@ class SellerOrderDetailView(SellerRequiredMixin, TemplateView):
         status_labels = dict(Order.Status.choices)
         seller_order.available_transitions = [
             {"value": value, "label": status_labels[value]}
-            for value in SellerOrderService.ALLOWED_TRANSITIONS.get(seller_order.status, ())
+            for value in SellerOrderService.allowed_transitions(seller_order)
         ]
         context["shop_order"] = seller_order
         return context

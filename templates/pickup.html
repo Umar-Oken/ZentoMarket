@@ -171,6 +171,12 @@
                 }
 
                 const markers = new Map();
+                const balloonContent = (point, selected) => `<div class="pickup-popup">`
+                    + `<strong>${escapeHtml(point.name)}</strong>`
+                    + `<span>⌖ ${escapeHtml(point.address)}</span>`
+                    + `<span>◷ ${escapeHtml(point.working_hours || 'Ish vaqti ko‘rsatilmagan')}</span>`
+                    + `<button type="button" class="btn" data-popup-select-point="${point.id}">${selected ? 'Tanlangan' : 'Tanlash'}</button>`
+                    + `</div>`;
                 const selectedCoordinates = {
                     latitude: document.querySelector('[data-selected-latitude]'),
                     longitude: document.querySelector('[data-selected-longitude]'),
@@ -228,6 +234,14 @@
                     reverseGeocode(coordinates);
                 });
 
+                const viewPoint = (pointId) => {
+                    const marker = markers.get(String(pointId));
+                    const point = points.find((item) => String(item.id) === String(pointId));
+                    if (!marker || !point) return;
+                    map.setCenter([Number(point.latitude), Number(point.longitude)], 16, {duration: 300});
+                    marker.balloon.open();
+                };
+
                 const selectPoint = (pointId) => {
                     const marker = markers.get(String(pointId));
                     const point = points.find((item) => String(item.id) === String(pointId));
@@ -236,11 +250,13 @@
                     const selectedPointInput = document.querySelector('[data-selected-point-id]');
                     if (selectedPointInput) selectedPointInput.value = String(point.id);
                     markers.forEach((candidate, candidateId) => {
-                        candidate.properties.set('selected', candidateId === String(pointId));
+                        const selected = candidateId === String(pointId);
+                        candidate.properties.set('selected', selected);
+                        const candidatePoint = points.find((item) => String(item.id) === candidateId);
+                        candidate.properties.set('balloonContentBody', balloonContent(candidatePoint, selected));
                     });
                     setCoordinates([Number(point.latitude), Number(point.longitude)], point.address);
-                    map.setCenter([Number(point.latitude), Number(point.longitude)], 16, {duration: 300});
-                    marker.balloon.open();
+                    viewPoint(pointId);
                     document.querySelectorAll('[data-select-point]').forEach((button) => {
                         const selected = button.dataset.selectPoint === String(pointId);
                         button.classList.toggle('is-selected', selected);
@@ -293,12 +309,7 @@
                         [Number(point.latitude), Number(point.longitude)],
                         {
                             selected: false,
-                            balloonContentBody: `<div class="pickup-popup">`
-                                + `<strong>${escapeHtml(point.name)}</strong>`
-                                + `<span>⌖ ${escapeHtml(point.address)}</span>`
-                                + `<span>◷ ${escapeHtml(point.working_hours || 'Ish vaqti ko‘rsatilmagan')}</span>`
-                                + `<button type="button" class="btn" data-popup-select-point="${point.id}">Tanlash</button>`
-                                + `</div>`,
+                            balloonContentBody: balloonContent(point, false),
                         },
                         {
                             iconLayout: markerLayout,
@@ -309,7 +320,7 @@
                             zIndex: 10,
                         },
                     );
-                    marker.events.add('click', () => selectPoint(point.id));
+                    marker.events.add('click', () => viewPoint(point.id));
                     map.geoObjects.add(marker);
                     markers.set(String(point.id), marker);
                 });
@@ -338,15 +349,21 @@
 
                 document.addEventListener('click', (event) => {
                     const button = event.target.closest('[data-popup-select-point]');
-                    if (button) selectPoint(button.dataset.popupSelectPoint);
+                    if (button) {
+                        event.stopPropagation();
+                        selectPoint(button.dataset.popupSelectPoint);
+                    }
                 });
                 document.querySelectorAll('[data-select-point]').forEach((button) => {
-                    button.addEventListener('click', () => selectPoint(button.dataset.selectPoint));
+                    button.addEventListener('click', (event) => {
+                        event.stopPropagation();
+                        selectPoint(button.dataset.selectPoint);
+                    });
                 });
                 document.querySelectorAll('[data-point-card]').forEach((card) => {
                     card.addEventListener('click', (event) => {
                         if (!event.target.closest('[data-select-point]')) {
-                            selectPoint(card.dataset.pointCard);
+                            viewPoint(card.dataset.pointCard);
                         }
                     });
                 });

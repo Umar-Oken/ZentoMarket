@@ -12,20 +12,20 @@
                     <p>Smartfon, texnika, kiyim va uy uchun minglab mahsulotlar — 60% gacha arzon.</p>
                     <a class="btn" href="{% url 'apps:search' %}?discount=1">Xarid qilish →</a>
                 </div>
-                <img class="hero-art" src="{% static 'apps/assets/img/promo-placeholder.svg' %}" alt="Marketplace sale">
+                <img class="hero-art" src="{% static 'apps/assets/img/banners/summer-sale.png' %}" alt="Smartfon, noutbuk va audio mahsulotlari aks etgan yozgi chegirma">
             </div>
             <div class="hero-stack">
-                <a class="mini-banner" href="{% url 'apps:search' %}?discount=1">
+                <a class="mini-banner mini-banner--smartphones" href="{% url 'apps:category' slug='elektronika' %}">
                     <span class="tag">-35%</span>
                     <h3>Smartfonlar haftaligi</h3>
                     <p>Eng yaxshi takliflar</p>
-                    <img src="{% static 'apps/assets/img/product-placeholder.svg' %}" alt="Smartphone">
+                    <img src="{% static 'apps/assets/img/banners/smartphone-week.png' %}" alt="Zamonaviy smartfon">
                 </a>
                 <a class="mini-banner" href="{% url 'apps:catalog' %}">
                     <span class="tag" style="background:var(--green)">Tez yetkazish</span>
                     <h3>Uy uchun kerakli hammasi</h3>
                     <p>Bugunoq olib keting</p>
-                    <img src="{% static 'apps/assets/img/promo-placeholder.svg' %}" alt="Home products">
+                    <img src="{% static 'apps/assets/img/banners/home-essentials.png' %}" alt="Uy uchun maishiy texnika">
                 </a>
             </div>
         </section>
@@ -44,7 +44,9 @@
                 <h2>Katalog</h2>
                 <a href="{% url 'apps:catalog' %}">Barchasini ko‘rish →</a>
             </div>
-            <div class="subcategories home-categories">
+            <div class="category-carousel" data-category-carousel>
+                <button class="category-carousel-control category-carousel-control--previous" type="button" aria-label="Oldingi kategoriyalar" data-category-scroll="previous">‹</button>
+                <div class="subcategories home-categories" data-category-track>
                 {% for category in catalog_categories %}
                     <a class="subcat" href="{% url 'apps:category' slug=category.slug %}">
                         {% if category.image %}<img src="{{ category.image.url }}" alt="{{ category.name }}">{% else %}<img src="{% static 'apps/assets/img/product-placeholder.svg' %}" alt="{{ category.name }}">{% endif %}
@@ -54,10 +56,12 @@
                 {% empty %}
                     <p class="empty-state">Faol kategoriyalar hozircha mavjud emas.</p>
                 {% endfor %}
+                </div>
+                <button class="category-carousel-control category-carousel-control--next" type="button" aria-label="Keyingi kategoriyalar" data-category-scroll="next">›</button>
             </div>
         </section>
 
-        <section class="section">
+        {% if discount_products %}<section class="section">
             <div class="section-head">
                 <div>
                     <h2>🔥 Kun takliflari</h2>
@@ -66,13 +70,9 @@
                 <a href="{% url 'apps:search' %}?discount=1">Barchasini ko‘rish →</a>
             </div>
             <div class="product-grid">
-                {% for product in discount_products %}
-                    {% include "includes/product_card.html" %}
-                {% empty %}
-                    <p class="empty-state">Hozircha chegirmali mahsulotlar mavjud emas.</p>
-                {% endfor %}
+                {% for product in discount_products %}{% include "includes/product_card.html" %}{% endfor %}
             </div>
-        </section>
+        </section>{% endif %}
 
         <section class="section wide-banner">
             <div>
@@ -81,7 +81,7 @@
                 <p>Rasmiy daromad ma’lumotnomasisiz. Javob bir necha daqiqada.</p>
                 <a class="btn btn-light" href="{% url 'apps:faq' %}">Batafsil</a>
             </div>
-            <img src="{% static 'apps/assets/img/promo-placeholder.svg' %}" alt="Easy payment">
+            <img src="{% static 'apps/assets/img/banners/zento-pay.png' %}" alt="Zento Pay bo‘lib to‘lash xizmati">
         </section>
 
         <section class="section">

@@ -11,6 +11,41 @@ from .services import CartService
 
 
 class CheckoutFlowTests(TestCase):
+    def test_checkout_accepts_registered_foreign_phone(self):
+        self.user.phone = "+99371123456"
+        self.user.save(update_fields=["phone"])
+        self.add_to_cart()
+        page = self.client.get(reverse("apps:checkout"))
+        self.assertEqual(page.context["form"].initial["phone"], "+99371123456")
+        response = self.client.post(reverse("apps:checkout"), {
+            "first_name": "Ali", "last_name": "Valiyev", "phone": self.user.phone,
+            "email": self.user.email, "delivery_type": "pickup",
+            "delivery_point": self.point.pk, "payment_type": "card",
+        })
+        self.assertRedirects(response, reverse("apps:success"))
+        self.assertEqual(Order.objects.get(user=self.user).status, Order.Status.CONFIRMED)
+
+    def test_buy_now_cart_add_preserves_prior_guest_item_after_login(self):
+        other = Product.objects.create(
+            seller=self.product.seller, category=self.product.category,
+            name="Earlier item", slug="earlier-item", sku="EARLIER-ITEM",
+            price=Decimal("25000"), stock=4,
+        )
+        variant = ProductVariant.objects.create(
+            product=self.product, name="Selected", sku="SELECTED-CHECKOUT", stock=2,
+        )
+        add = reverse("apps:cart-add")
+        self.assertEqual(self.client.post(add, {"product_id": other.pk}).status_code, 200)
+        self.assertEqual(self.client.post(add, {"product_id": self.product.pk, "variant_id": variant.pk}).status_code, 200)
+        self.assertEqual(self.client.get(reverse("apps:checkout")).status_code, 302)
+        self.client.post(reverse("apps:login"), {
+            "username": self.user.email, "password": "StrongPass2026!", "next": reverse("apps:checkout"),
+        })
+        page = self.client.get(reverse("apps:checkout"))
+        self.assertContains(page, "Earlier item")
+        self.assertContains(page, "Selected")
+        self.assertEqual(page.context["cart_total"], Decimal("125000"))
+
     def setUp(self):
         self.user = User.objects.create_user(
             email="checkout@example.com",
@@ -187,16 +222,29 @@ class CheckoutFlowTests(TestCase):
         })
         self.assertRedirects(response, reverse("apps:success"))
         order = Order.objects.get(user=self.user)
+        self.assertEqual(order.status, Order.Status.CONFIRMED)
         self.assertEqual(order.delivery_point, self.point)
         self.assertEqual(order.delivery_fee, Decimal("0"))
         self.assertEqual(order.total, Decimal("200000"))
         self.assertEqual(order.items.get().quantity, 2)
         self.assertEqual(SellerOrder.objects.get(order=order).seller, self.product.seller)
+        self.assertEqual(SellerOrder.objects.get(order=order).status, Order.Status.CONFIRMED)
         self.assertEqual(order.payment.provider, "demo_card")
         self.assertEqual(order.payment.status, "demo_authorized")
         self.product.refresh_from_db()
         self.assertEqual(self.product.stock, 3)
         self.assertFalse(CartItem.objects.filter(cart__user=self.user).exists())
+
+    def test_checkout_rejects_inactive_seller_after_cart_add(self):
+        self.add_to_cart()
+        Seller.objects.filter(pk=self.product.seller_id).update(is_active=False)
+        response = self.client.post(reverse("apps:checkout"), {
+            "first_name": "Ali", "last_name": "Valiyev", "phone": "+998901234567",
+            "email": self.user.email, "delivery_type": "pickup",
+            "delivery_point": self.point.pk, "payment_type": "cash",
+        })
+        self.assertContains(response, "hozir sotuvda emas")
+        self.assertFalse(Order.objects.filter(user=self.user).exists())
 
     def test_checkout_rejects_changed_stock_without_creating_order(self):
         self.add_to_cart(quantity=2)

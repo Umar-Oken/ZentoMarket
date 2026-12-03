@@ -14,6 +14,7 @@ from apps.models import Product
 
 
 MANIFEST = Path(__file__).resolve().parents[2] / "catalog" / "product_image_sources.json"
+MISSING_MANIFEST = Path(__file__).resolve().parents[2] / "catalog" / "missing_product_image_sources.json"
 MAX_DIMENSION = 1440
 MAX_PIXELS = 32_000_000
 CREDIT_FIELDS = ("source_url", "author", "license", "license_url")
@@ -69,6 +70,7 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         records = read_manifest(options["manifest"])
+        records.update(read_manifest(MISSING_MANIFEST))
         imported = 0
         preserved = 0
         missing = []

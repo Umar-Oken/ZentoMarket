@@ -21,6 +21,82 @@ from .models import (
 
 
 class AuthenticationFlowTests(TestCase):
+    def test_signup_phone_defaults_and_country_options(self):
+        page = self.client.get(reverse("apps:signup"))
+        self.assertIsNone(page.context["form"]["phone"].value())
+        self.assertNotContains(page, 'id="id_phone" value="+998"')
+        self.assertContains(page, 'name="phone_local" value="1"')
+        self.assertContains(page, '<option value="UZ" selected>O‘zbekiston (+998)</option>', html=True)
+        self.assertEqual(len(page.context["form"].fields["phone_country"].choices), 9)
+
+    def test_signup_accepts_other_country_and_preserves_invalid_entry(self):
+        data = {
+            "first_name": "Test", "last_name": "User", "email": "foreign@example.com",
+            "phone_country": "TM", "phone_local": "1", "phone": "71123456", "password1": self.password,
+            "password2": self.password,
+        }
+        response = self.client.post(reverse("apps:signup"), data)
+        self.assertRedirects(response, reverse("apps:index"))
+        self.assertEqual(User.objects.get(email=data["email"]).phone, "+99371123456")
+        self.client.logout()
+        data.update(email="invalid@example.com", phone="71")
+        response = self.client.post(reverse("apps:signup"), data)
+        self.assertContains(response, "8 ta raqamdan iborat")
+        self.assertEqual(response.context["form"]["phone_country"].value(), "TM")
+        self.assertEqual(response.context["form"]["phone"].value(), "71")
+        data.update(phone="")
+        self.assertTrue(self.client.post(reverse("apps:signup"), data).context["form"].errors["phone"])
+
+    def test_signup_validates_each_country_length_and_prefix(self):
+        from .forms import UserRegistrationForm
+
+        numbers = {
+            "UZ": "+998901234567", "KZ": "+77011234567", "KG": "+996700123456",
+            "TJ": "+992901234567", "TM": "+99371123456", "RU": "+79991234567",
+            "TR": "+905321234567", "US": "+12025550123", "GB": "+447911123456",
+        }
+        prefixes = {code: prefix for code, _, prefix, _ in UserRegistrationForm.PHONE_COUNTRIES}
+        for country, number in numbers.items():
+            with self.subTest(country=country):
+                data = {
+                    "first_name": "Test", "last_name": "User", "email": f"{country.lower()}@example.com",
+                    "phone_country": country, "phone_local": "1", "phone": number[len(prefixes[country]):],
+                    "password1": self.password, "password2": self.password,
+                }
+                self.assertTrue(UserRegistrationForm(data).is_valid())
+                data["phone"] = data["phone"][:-2] if country == "GB" else data["phone"][:-1]
+                self.assertIn("phone", UserRegistrationForm(data).errors)
+        data["phone_country"] = "UZ"
+        data["phone"] = numbers["GB"]
+        self.assertIn("phone", UserRegistrationForm(data).errors)
+
+    def test_signup_rejects_code_in_local_field_and_keeps_legacy_full_number(self):
+        from .forms import UserRegistrationForm
+
+        data = {"first_name": "Test", "last_name": "User", "email": "legacy@example.com",
+                "phone_country": "UZ", "phone_local": "1", "phone": "+998977777777",
+                "password1": self.password, "password2": self.password}
+        form = UserRegistrationForm(data)
+        self.assertIn("Faqat mahalliy raqamni kiriting", str(form.errors["phone"]))
+        self.assertEqual(form["phone"].value(), "+998977777777")
+        data.pop("phone_local")
+        self.assertTrue(UserRegistrationForm(data).is_valid())
+        data["phone"] = "977777777"
+        self.assertTrue(UserRegistrationForm(data).is_valid())
+
+    def test_signup_local_uz_number_is_saved_with_code_and_country_switch_revalidates(self):
+        data = {"first_name": "Test", "last_name": "User", "email": "local@example.com",
+                "phone_country": "UZ", "phone_local": "1", "phone": "977777777",
+                "password1": self.password, "password2": self.password}
+        self.assertRedirects(self.client.post(reverse("apps:signup"), data), reverse("apps:index"))
+        self.assertEqual(User.objects.get(email=data["email"]).phone, "+998977777777")
+        self.client.logout()
+        data.update(email="switched@example.com", phone_country="TM")
+        page = self.client.post(reverse("apps:signup"), data)
+        self.assertContains(page, "8 ta raqamdan iborat")
+        self.assertEqual(page.context["form"]["phone"].value(), "977777777")
+        self.assertEqual(page.context["form"]["phone_country"].value(), "TM")
+
     password = "StrongPass2026!"
 
     def setUp(self):
@@ -152,7 +228,8 @@ class AuthenticationFlowTests(TestCase):
         self.assertEqual(response.context["cart_items"], [])
         self.assertEqual(response.context["cart_count"], 0)
         self.assertContains(response, "Savatingiz bo‘sh")
-        self.assertNotContains(response, product.name)
+        self.assertFalse(CartItem.objects.filter(cart__user=self.user).exists())
+        self.assertEqual(CartItem.objects.get(cart=other_cart).quantity, 2)
         self.assertContains(response, 'data-cart-count>0</b>', status_code=200)
 
 
@@ -203,7 +280,7 @@ class StorefrontTests(TestCase):
         order = Order.objects.create(
             user=cls.customer,
             order_number="ZT-TEST-1",
-            status=Order.Status.DELIVERED,
+            status=Order.Status.COMPLETED,
         )
         OrderItem.objects.create(
             order=order,
@@ -531,8 +608,8 @@ class StorefrontTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.context["selected_variant"], variant)
         self.assertEqual(response.context["display_price"], Decimal("950000"))
-        self.assertEqual(response.context["display_stock"], 7)
-        self.assertFalse(response.context["is_out_of_stock"])
+        self.assertEqual(response.context["display_stock"], 0)
+        self.assertTrue(response.context["is_out_of_stock"])
         self.assertContains(response, 'data-variant-id="{}"'.format(variant.pk))
 
     def test_seller_products_are_paginated(self):

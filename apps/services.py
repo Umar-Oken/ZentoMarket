@@ -1,9 +1,11 @@
 import secrets
+import re
 from decimal import Decimal
 from types import SimpleNamespace
 
 from django.contrib.sessions.models import Session
 from django.db import IntegrityError, transaction
+from django.db.models import Count, Q
 from django.utils import timezone
 
 from .models import (
@@ -29,6 +31,115 @@ from .models import (
 
 class CartError(Exception):
     """A user-facing cart business rule violation."""
+
+
+class CartRecommendationService:
+    """Rank complementary products from order history and catalogue signals."""
+
+    # These are product-type signals, not product records.  They allow related
+    # categories (for example, phones and their accessories) to be matched even
+    # when their category names do not share words.
+    COMPANION_TERMS = (
+        (("telefon", "smartfon", "iphone", "android"), ("g'ilof", "g‘ilof", "chexol", "oyna", "himoya", "zaryad", "quloqchin")),
+        (("noutbuk", "laptop"), ("sichqon", "klaviatura", "sumka", "ryukzak", "adapter")),
+        (("atir", "parfyum", "parfum"), ("dezodorant", "dush", "gel", "parfyum")),
+        (("krem", "serum", "kosmetika", "yuz"), ("yuvish", "gel", "serum", "tonik", "niqob")),
+        (("televizor", "tv"), ("hdmi", "kronshteyn", "pult", "kabel")),
+        (("avtomobil", "mashina", "auto"), ("tozalash", "shampun", "aksessuar", "gilamcha")),
+        (("oyoq kiyim", "krossovka", "tufli", "botinka"), ("paypoq", "parvarish", "krem", "cho'tka", "cho‘tka")),
+    )
+    STOP_WORDS = {"va", "uchun", "bilan", "yangi", "eng", "dan", "the", "with", "pro", "mini"}
+
+    @classmethod
+    def _terms(cls, items):
+        source = []
+        for item in items:
+            category = item.product.category
+            source.extend((item.product.name, category.name, category.parent.name if category.parent else ""))
+        return {
+            token for text in source for token in re.findall(r"[\w'‘-]{3,}", text.lower())
+            if token not in cls.STOP_WORDS and not token.isdigit()
+        }
+
+    @classmethod
+    def recommend_ids(cls, items, limit=16):
+        if not items:
+            return cls.popular_ids(limit)
+
+        cart_ids = {
+            getattr(item, "product_id", None) or getattr(item.product, "pk", None)
+            for item in items
+        }
+        cart_ids.discard(None)
+        if not cart_ids:
+            return []
+        category_ids = {
+            getattr(item.product, "category_id", None) or item.product.category.pk
+            for item in items if getattr(item.product, "category", None)
+        }
+        parent_ids = {item.product.category.parent_id for item in items if item.product.category.parent_id}
+        terms = cls._terms(items)
+        companion_terms = {
+            target for sources, targets in cls.COMPANION_TERMS
+            if any(source in terms for source in sources) for target in targets
+        }
+
+        valid_orders = OrderItem.objects.exclude(
+            order__status__in=(Order.Status.CANCELLED, Order.Status.RETURNED)
+        )
+        source_orders = valid_orders.filter(product_id__in=cart_ids).values("order_id")
+        co_purchased = dict(
+            valid_orders.filter(order_id__in=source_orders)
+            .exclude(product_id__in=cart_ids)
+            .values("product_id")
+            .annotate(score=Count("order_id", distinct=True))
+            .values_list("product_id", "score")
+        )
+
+        catalogue_match = Q(category_id__in=category_ids)
+        if parent_ids:
+            catalogue_match |= Q(category__parent_id__in=parent_ids)
+        for term in terms | companion_terms:
+            catalogue_match |= Q(name__icontains=term)
+        candidates = list(
+            Product.objects.filter(
+                is_active=True, seller__is_active=True, stock__gt=0,
+            ).filter(Q(store__isnull=True) | Q(store__is_active=True))
+            .filter(Q(pk__in=co_purchased) | catalogue_match)
+            .exclude(pk__in=cart_ids)
+            .select_related("category__parent")[:250]
+        )
+
+        def rank(product):
+            text = f"{product.name} {product.category.name} {product.category.parent.name if product.category.parent else ''}".lower()
+            score = co_purchased.get(product.pk, 0) * 10000
+            if product.category_id in category_ids:
+                score += 40
+            if product.category.parent_id in parent_ids:
+                score += 25
+            score += sum(8 for term in terms if term in text)
+            score += sum(90 for term in companion_terms if term in text)
+            return score
+
+        return [product.pk for product in sorted(candidates, key=lambda product: (-rank(product), product.pk)) if rank(product) > 0][:limit]
+
+    @staticmethod
+    def popular_ids(limit=16):
+        valid_orders = OrderItem.objects.exclude(
+            order__status__in=(Order.Status.CANCELLED, Order.Status.RETURNED)
+        )
+        ranked_ids = list(
+            valid_orders.values("product_id").annotate(score=Count("id"))
+            .order_by("-score", "product_id").values_list("product_id", flat=True)[:limit]
+        )
+        if len(ranked_ids) < limit:
+            fallback_ids = Product.objects.filter(
+                is_active=True, seller__is_active=True, stock__gt=0,
+            ).filter(Q(store__isnull=True) | Q(store__is_active=True)).exclude(
+                pk__in=ranked_ids
+            ).order_by("-created_at").values_list("pk", flat=True)[:limit - len(ranked_ids)]
+            ranked_ids.extend(fallback_ids)
+        return ranked_ids[:limit]
 
 
 class CheckoutError(Exception):
@@ -70,6 +181,8 @@ class CartService:
             or (variant and (not variant.is_active or variant.product_id != product.pk))
         ):
             raise CartError("Mahsulot yoki variant mavjud emas.")
+        if variant is None and product.variants.exists() and not product.variants.filter(is_active=True, stock__gt=0).exists():
+            raise CartError("Mahsulot variantlari qoldig‘i tugagan.")
         stock = product.stock
         if variant:
             stock = min(stock, variant.stock)
@@ -182,23 +295,33 @@ class CartService:
 
     @staticmethod
     def summary(cart):
-        items = list(cart.items.select_related("product__seller", "variant").order_by("product__seller_id", "pk"))
+        items = list(cart.items.select_related("product__seller", "product__category__parent", "variant").order_by("product__seller_id", "pk"))
         return CartService._totals(items)
 
     @staticmethod
-    def _totals(items):
-        return items, sum(item.quantity for item in items), sum(
-            item.price * item.quantity for item in items
-        )
+    def current_price(item):
+        """Return the live selling price used by the checkout and cart totals."""
+        return item.variant.final_price if item.variant else item.product.price
+
+    @classmethod
+    def _totals(cls, items):
+        # CartItem.price is retained as an audit snapshot, while the cart always
+        # shows the currently applicable product/variant (including sale) price.
+        total = Decimal("0")
+        for item in items:
+            item.unit_price = cls.current_price(item)
+            item.subtotal = item.unit_price * item.quantity
+            total += item.subtotal
+        return items, sum(item.quantity for item in items), total
 
     @classmethod
     def guest_count(cls, session):
-        return sum(line["quantity"] for line in session.get(cls.GUEST_CART_KEY, {}).values())
+        return cls.guest_summary(session)[1]
 
     @classmethod
     def guest_summary(cls, session):
         lines = session.get(cls.GUEST_CART_KEY, {})
-        products = Product.objects.select_related("seller").in_bulk(
+        products = Product.objects.select_related("seller", "category__parent").in_bulk(
             {line["product_id"] for line in lines.values()}
         )
         variants = ProductVariant.objects.select_related("product").in_bulk(
@@ -207,18 +330,16 @@ class CartService:
         items = []
         for item_id, line in lines.items():
             product = products.get(line["product_id"])
-            variant = variants.get(line["variant_id"])
+            if product is None:
+                continue
+            variant = variants.get(line["variant_id"]) if line["variant_id"] else None
+            if line["variant_id"] and (variant is None or variant.product_id != product.pk):
+                continue
             price = Decimal(line["price"])
             items.append(SimpleNamespace(
                 pk=int(item_id),
-                product=product or SimpleNamespace(
-                    name=line["name"], slug=line["slug"], price=price,
-                    seller=SimpleNamespace(store_name=line["seller"]),
-                ),
-                variant=variant or (
-                    SimpleNamespace(name=line["variant_name"], final_price=price)
-                    if line["variant_id"] else None
-                ),
+                product=product,
+                variant=variant,
                 quantity=line["quantity"],
                 price=price,
             ))
@@ -421,6 +542,8 @@ class CheckoutService:
             variant = variants.get(item.variant_id) if item.variant_id else None
             if not product or not product.is_active:
                 raise CheckoutError(f"{item.product.name} endi mavjud emas.")
+            if not product.seller.is_active or (product.store_id and not product.store.is_active):
+                raise CheckoutError(f"{product.name} hozir sotuvda emas. Do‘kon yoki sotuvchi faol emas.")
             if item.variant_id and (
                 not variant or not variant.is_active or variant.product_id != product.pk
             ):
@@ -653,7 +776,7 @@ class ChatService:
 
 
 class OrderService:
-    CANCELLABLE_STATUSES = (Order.Status.NEW, Order.Status.CONFIRMED)
+    CANCELLABLE_STATUSES = (Order.Status.CONFIRMED,)
 
     @classmethod
     @transaction.atomic
@@ -758,29 +881,30 @@ class SellerOrderService:
     """Manage a shop's fulfillment status without exposing other shops' lines."""
 
     ALLOWED_TRANSITIONS = {
-        Order.Status.NEW: (
-            Order.Status.CONFIRMED,
-            Order.Status.CANCELLED,
-        ),
         Order.Status.CONFIRMED: (
-            Order.Status.PROCESSING,
-            Order.Status.CANCELLED,
-        ),
-        Order.Status.PROCESSING: (
             Order.Status.SHIPPED,
             Order.Status.CANCELLED,
         ),
         Order.Status.SHIPPED: (
             Order.Status.READY_FOR_PICKUP,
-            Order.Status.DELIVERED,
+            Order.Status.COMPLETED,
             Order.Status.RETURNED,
         ),
         Order.Status.READY_FOR_PICKUP: (
-            Order.Status.DELIVERED,
+            Order.Status.COMPLETED,
             Order.Status.RETURNED,
         ),
-        Order.Status.DELIVERED: (Order.Status.RETURNED,),
+        Order.Status.COMPLETED: (Order.Status.RETURNED,),
     }
+
+    @classmethod
+    def allowed_transitions(cls, seller_order):
+        transitions = cls.ALLOWED_TRANSITIONS.get(seller_order.status, ())
+        if seller_order.order.delivery_type == Order.DeliveryType.PICKUP:
+            return tuple(value for value in transitions if not (
+                seller_order.status == Order.Status.SHIPPED and value == Order.Status.COMPLETED
+            ))
+        return tuple(value for value in transitions if value != Order.Status.READY_FOR_PICKUP)
 
     @classmethod
     @transaction.atomic
@@ -814,7 +938,13 @@ class SellerOrderService:
             and seller_order.order.delivery_type != Order.DeliveryType.PICKUP
         ):
             raise OrderActionError("Topshirish punktiga yetib kelish statusi faqat punkt buyurtmasi uchun ishlatiladi.")
-        expected_statuses = cls.ALLOWED_TRANSITIONS.get(seller_order.status, ())
+        if (
+            new_status == Order.Status.COMPLETED
+            and seller_order.order.delivery_type == Order.DeliveryType.PICKUP
+            and seller_order.status != Order.Status.READY_FOR_PICKUP
+        ):
+            raise OrderActionError("Punkt buyurtmasi avval topshirish punktiga yetib kelishi kerak.")
+        expected_statuses = cls.allowed_transitions(seller_order)
         if new_status not in expected_statuses:
             raise OrderActionError("Bu statusga o‘tish uchun ruxsat yo‘q.")
 
@@ -880,19 +1010,17 @@ class SellerOrderService:
 
         active_statuses = [
             status for status in statuses
-            if status not in (Order.Status.CANCELLED, Order.Status.RETURNED, Order.Status.DELIVERED)
+            if status not in (Order.Status.CANCELLED, Order.Status.RETURNED, Order.Status.COMPLETED)
         ]
         if active_statuses:
             status_order = (
-                Order.Status.NEW,
                 Order.Status.CONFIRMED,
-                Order.Status.PROCESSING,
                 Order.Status.SHIPPED,
                 Order.Status.READY_FOR_PICKUP,
             )
             new_status = min(active_statuses, key=status_order.index)
-        elif Order.Status.DELIVERED in statuses:
-            new_status = Order.Status.DELIVERED
+        elif Order.Status.COMPLETED in statuses:
+            new_status = Order.Status.COMPLETED
         elif Order.Status.RETURNED in statuses:
             new_status = Order.Status.RETURNED
         else:

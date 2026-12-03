@@ -39,7 +39,19 @@
                             </div>
                             <span class="status">{{ order.get_status_display }}</span>
                         </div>
-                        <p>{{ order.items.count }} ta mahsulot · {{ order.total|floatformat:"0g" }} so‘m</p>
+                        <p>{{ order.display_items|length }} ta mahsulot · {{ order.total|floatformat:"0g" }} so‘m</p>
+                        <div class="order-products">
+                            {% for item in order.display_items %}
+                                <div class="order-product">
+                                    <img src="{{ item.display_image_url }}" alt="{{ item.product_name }}" loading="lazy">
+                                    <div class="order-product-info">
+                                        <strong>{{ item.product_name }}</strong>
+                                        {% if item.variant %}<small>Variant: {{ item.variant.name }}</small>{% endif %}
+                                        <small>Miqdor: {{ item.quantity }} dona</small>
+                                    </div>
+                                </div>
+                            {% endfor %}
+                        </div>
                         <a class="btn btn-soft" href="{% url 'apps:order-detail' order_number=order.order_number %}">Batafsil</a>
                     </article>
                 {% empty %}

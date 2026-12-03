@@ -1,0 +1,19 @@
+{% if recommendation_products %}
+<section class="cart-recommendations" aria-labelledby="cart-recommendations-title" data-recommendation-carousel>
+    <div class="cart-recommendations-head">
+        <div>
+            <h2 id="cart-recommendations-title">{% if recommendation_is_popular %}Ommabop mahsulotlar{% else %}Bu mahsulot bilan quyidagilar xarid qilinadi{% endif %}</h2>
+            <p>{% if recommendation_is_popular %}Xaridorlar orasida ommabop tanlovlar{% else %}Savatingizdagi mahsulotlarga mos tanlovlar{% endif %}</p>
+        </div>
+        <div class="cart-recommendation-controls">
+            <button type="button" aria-label="Oldingi mahsulotlar" data-recommendation-scroll="previous">‹</button>
+            <button type="button" aria-label="Keyingi mahsulotlar" data-recommendation-scroll="next">›</button>
+        </div>
+    </div>
+    <div class="cart-recommendation-track" data-recommendation-track>
+        {% for product in recommendation_products %}
+            {% include "includes/product_card.html" with recommendation_card=True %}
+        {% endfor %}
+    </div>
+</section>
+{% endif %}

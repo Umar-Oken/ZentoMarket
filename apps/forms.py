@@ -35,11 +35,39 @@ class EmailAuthenticationForm(AuthenticationForm):
         return self.cleaned_data["username"].strip().lower()
 
 
+PHONE_COUNTRIES = (
+        ("UZ", "O‘zbekiston (+998)", "+998", (9,)),
+        ("KZ", "Qozog‘iston (+7)", "+7", (10,)),
+        ("KG", "Qirg‘iziston (+996)", "+996", (9,)),
+        ("TJ", "Tojikiston (+992)", "+992", (9,)),
+        ("TM", "Turkmaniston (+993)", "+993", (8,)),
+        ("RU", "Rossiya (+7)", "+7", (10,)),
+        ("TR", "Turkiya (+90)", "+90", (10,)),
+        ("US", "AQSH (+1)", "+1", (10,)),
+        ("GB", "Buyuk Britaniya (+44)", "+44", (9, 10)),
+)
+
+
+def validate_international_phone(value):
+    phone = re.sub(r"[\s()\-]", "", value)
+    if not re.fullmatch(r"\+[0-9]+", phone) or not any(
+        phone.startswith(prefix)
+        and len(phone[len(prefix):]) in lengths
+        for _, _, prefix, lengths in PHONE_COUNTRIES
+    ):
+        raise forms.ValidationError("Telefonni davlat kodi bilan to‘g‘ri xalqaro formatda kiriting.")
+    return phone
+
+
 class UserRegistrationForm(UserCreationForm):
+    PHONE_COUNTRIES = PHONE_COUNTRIES
     first_name = forms.CharField(max_length=150, label="Ism")
     last_name = forms.CharField(max_length=150, label="Familiya")
     email = forms.EmailField(label="Email")
     phone = forms.CharField(max_length=30, label="Telefon")
+    phone_country = forms.ChoiceField(
+        label="Davlat", choices=[(code, label) for code, label, _, _ in PHONE_COUNTRIES], initial="UZ", required=False
+    )
 
     class Meta(UserCreationForm.Meta):
         model = User
@@ -47,11 +75,14 @@ class UserRegistrationForm(UserCreationForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        if self.is_bound and not self.data.get("phone_country"):
+            # Existing signup clients submitted only the phone number.
+            self.fields["phone_country"].initial = "UZ"
         field_options = {
             "first_name": ("Aziza", "given-name"),
             "last_name": ("Karimova", "family-name"),
             "email": ("siz@example.com", "email"),
-            "phone": ("+998 90 123 45 67", "tel"),
+            "phone": ("Mahalliy raqam", "tel-national"),
             "password1": ("Kamida 8 ta belgi", "new-password"),
             "password2": ("Parolni qayta kiriting", "new-password"),
         }
@@ -63,6 +94,8 @@ class UserRegistrationForm(UserCreationForm):
             })
         self.fields["password1"].label = "Parol"
         self.fields["password2"].label = "Parolni tasdiqlang"
+        self.fields["phone"].widget.attrs.update({"type": "tel", "inputmode": "numeric", "aria-describedby": "phone-help"})
+        self.fields["phone_country"].widget.attrs.update({"class": "field"})
 
     def clean_email(self):
         email = self.cleaned_data["email"].strip().lower()
@@ -71,10 +104,27 @@ class UserRegistrationForm(UserCreationForm):
         return email
 
     def clean_phone(self):
-        phone = re.sub(r"[\s()\-]", "", self.cleaned_data["phone"])
-        if not re.fullmatch(r"\+998\d{9}", phone):
-            raise forms.ValidationError("Telefonni +998 90 123 45 67 formatida kiriting.")
-        return phone
+        phone = self.cleaned_data["phone"].strip()
+        country = self.data.get("phone_country") or "UZ"
+        settings = next((item for item in self.PHONE_COUNTRIES if item[0] == country), None)
+        if settings is None:
+            raise forms.ValidationError("Davlatni ro‘yxatdan tanlang.")
+        _, label, prefix, lengths = settings
+        if phone.startswith("+"):
+            if self.data.get("phone_local") == "1":
+                raise forms.ValidationError(f"Davlat kodi ro‘yxatda tanlangan. Faqat mahalliy raqamni kiriting; {prefix}ni qayta yozmang.")
+            normalized = validate_international_phone(phone)
+            if not normalized.startswith(prefix):
+                raise forms.ValidationError(f"Tanlangan {label} uchun raqam {prefix} kodi bilan boshlanishi kerak.")
+            local = normalized[len(prefix):]
+        else:
+            local = phone
+            if not re.fullmatch(r"[0-9]+", local):
+                raise forms.ValidationError("Faqat mahalliy raqamning raqamlarini kiriting.")
+        if len(local) not in lengths:
+            expected = " yoki ".join(str(length) for length in lengths)
+            raise forms.ValidationError(f"{label} uchun mahalliy raqam {expected} ta raqamdan iborat bo‘lishi kerak.")
+        return prefix + local
 
     def save(self, commit=True):
         user = super().save(commit=False)
@@ -113,10 +163,8 @@ class ProfileForm(forms.ModelForm):
         }
 
     def clean_phone(self):
-        phone = re.sub(r"[\s()\-]", "", self.cleaned_data.get("phone", ""))
-        if phone and not re.fullmatch(r"\+998\d{9}", phone):
-            raise forms.ValidationError("Telefonni +998 90 123 45 67 formatida kiriting.")
-        return phone
+        phone = self.cleaned_data.get("phone", "")
+        return validate_international_phone(phone) if phone else ""
 
 
 class AddressForm(forms.ModelForm):
@@ -133,10 +181,7 @@ class AddressForm(forms.ModelForm):
         }
 
     def clean_phone(self):
-        phone = re.sub(r"[\s()\-]", "", self.cleaned_data["phone"])
-        if not re.fullmatch(r"\+998\d{9}", phone):
-            raise forms.ValidationError("Telefonni +998 90 123 45 67 formatida kiriting.")
-        return phone
+        return validate_international_phone(self.cleaned_data["phone"])
 
 
 class SellerApplicationForm(forms.ModelForm):
@@ -431,10 +476,7 @@ class CheckoutForm(forms.Form):
             field.widget.attrs.setdefault("class", "field")
 
     def clean_phone(self):
-        phone = re.sub(r"[\s()\-]", "", self.cleaned_data["phone"])
-        if not re.fullmatch(r"\+998\d{9}", phone):
-            raise forms.ValidationError("Telefonni +998 90 123 45 67 formatida kiriting.")
-        return phone
+        return validate_international_phone(self.cleaned_data["phone"])
 
     def clean(self):
         cleaned = super().clean()

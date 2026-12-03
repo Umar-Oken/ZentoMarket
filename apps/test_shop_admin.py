@@ -140,7 +140,7 @@ class MultiVendorAdminTests(TestCase):
         order = Order.objects.create(
             user=self.customer,
             order_number="ZT-SHOP-REVENUE",
-            status=Order.Status.NEW,
+            status=Order.Status.CONFIRMED,
         )
         OrderItem.objects.create(
             order=order,
